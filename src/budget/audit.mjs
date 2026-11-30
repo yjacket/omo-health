@@ -252,9 +252,11 @@ function childLines(children) {
 	return (Array.isArray(children) ? children : []).slice(-MAX_CHILD_TASKS).map((task) => {
 		const when = isFiniteNumber(task.createdMs) ? new Date(task.createdMs).toISOString() : "-";
 		const who = [task.category, task.name].filter(Boolean).join(" ") || "task";
-		const outcome = [task.status ?? "unknown", task.error ? `error: ${truncate(String(task.error), 200)}` : null].filter(Boolean).join(", ");
-		const result = task.result ? `\n  result: ${truncate(String(task.result), 400).replace(/\s+/g, " ")}` : "";
-		return `- ${when} ${who} (${outcome}): why: ${truncate(String(task.summary ?? ""), 300).replace(/\s+/g, " ") || "not recorded"}${result}`;
+		// Redact before cutting: a cut can drop the prefix (`sk-ant-`, `Bearer `) the redaction matches on.
+		const cut = (value, max) => truncate(redact(String(value)), max).replace(/\s+/g, " ");
+		const outcome = [task.status ?? "unknown", task.error ? `error: ${cut(task.error, 200)}` : null].filter(Boolean).join(", ");
+		const result = task.result ? `\n  result: ${cut(task.result, 400)}` : "";
+		return `- ${when} ${who} (${outcome}): why: ${cut(task.summary ?? "", 300) || "not recorded"}${result}`;
 	});
 }
 

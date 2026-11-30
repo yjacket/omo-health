@@ -1017,6 +1017,28 @@ test("(#45 b) every usable auditor model past the audit reserve: no audit runs a
 	assert.match(findings[0].detailKo, /감사 예비분/);
 });
 
+test("(#45 b2) every usable auditor model's account short: the owner call says the accounts are short, not a cost estimate", (t) => {
+	const c = setup(t);
+	reviewLoop(c);
+	windows(c, { "anthropic-subscription/default": 100, "chatgpt-subscription/default": 100 });
+	const runner = createFakeRunner({ outcomes: { "budget-audit": { status: "running" } } });
+	const outs = [];
+	const office = c.office({ runner, loggedIn: ["anthropic-subscription", "chatgpt-subscription"] });
+	for (let i = 0; i < 2; i++) {
+		const out = office.tick({ shadow: false });
+		office.delivered(out.messages.map((message) => ({ messageId: message.id, delivered: true })));
+		outs.push(out);
+		c.clock.advance(MIN);
+	}
+	assert.equal(runner.starts.length, 0);
+	const calls = outs.flatMap((o) => o.messages).filter((m) => m.details.actionKind === "budget-owner-call");
+	assert.equal(calls.length, 1);
+	assert.match(calls[0].content, /account of every auditor model omo-health could use is already short/);
+	const row = outs.at(-1).snapshot.projects.find((p) => p.id === `${c.sid}:g1`);
+	assert.equal(row.auditDeferred.reason, "account-short");
+	assert.match(detectBudget({ budget: outs.at(-1).snapshot }).find((f) => f.kind === "owner-call").detailKo, /모두 한도에 걸려/);
+});
+
 test("(#45 c) step 2 adds subagent and PR/CI evidence at high effort with the skeptical stance; step 3 reads the same at xhigh with the opposing stance and the criterion origins", (t) => {
 	const bundles = [];
 	for (const [count, tier] of [[21, 2], [31, 3]]) {

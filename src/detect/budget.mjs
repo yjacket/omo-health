@@ -153,7 +153,9 @@ function ownerCallFinding(project) {
         const call = project?.ownerCall;
         if (!call || !Number.isFinite(call.ms) || Number.isFinite(call.answeredMs)) return null;
         const projectId = String(project.id ?? "");
-        const why = call.basis === "audit-reserve" ? `${call.step ?? "?"}단계 감사를 돌리면 감사 예비분을 넘을 것으로 보여 감사를 돌리지 않았습니다`
+        const why = call.basis === "audit-reserve" ? (Array.isArray(call.over) && call.over.length > 0 && call.over.every((o) => o?.reason === "account-short")
+                ? `${call.step ?? "?"}단계 감사를 돌릴 모델의 구독 계정이 모두 한도에 걸려 감사를 돌리지 않았습니다`
+                : `${call.step ?? "?"}단계 감사를 돌리면 감사 예비분을 넘을 것으로 보여 감사를 돌리지 않았습니다`)
                 : call.basis === "budget" && Number.isFinite(call.ratio) ? `승인 예산의 ${call.ratio.toFixed(1)}배를 썼습니다` : `리뷰가 ${call.rounds ?? "?"}차까지 갔습니다`;
         return makeFinding({
                 detector: id,

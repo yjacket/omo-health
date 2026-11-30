@@ -82,10 +82,12 @@ export function auditorChain(paths, config) {
 	return chain;
 }
 
-/** Median reported cost of the last earlier audits of the same model, else `budget.audit.estimateUsd`. */
+/**
+ * Median reported cost of the last earlier audits of the same model at the same thinking level (a cheap step-1 run never
+ * sets the estimate of a step-3 one), else `budget.audit.estimateUsd`.
+ */
 export function estimateAuditUsd({ model, history = [], cfg } = {}) {
-	const base = modelBase(model);
-	const costs = history.filter((audit) => audit && finite(audit.costUsd) && modelBase(audit.model) === base).slice(-ESTIMATE_HISTORY).map((audit) => audit.costUsd).sort((a, b) => a - b);
+	const costs = history.filter((audit) => audit && finite(audit.costUsd) && audit.model === model).slice(-ESTIMATE_HISTORY).map((audit) => audit.costUsd).sort((a, b) => a - b);
 	if (costs.length > 0) {
 		const mid = Math.floor(costs.length / 2);
 		return costs.length % 2 ? costs[mid] : (costs[mid - 1] + costs[mid]) / 2;

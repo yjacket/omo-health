@@ -643,11 +643,12 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 						next.data.audits = [...audits, record];
 						if (reasons.includes("session-day")) next.data.sessionDayAuditMs = now;
 					} else {
-						const reason = !allowed.allowed ? allowed.reason : choice ? "over-reserve" : "no-model";
+						// Every usable model failed the check: "account-short" when each of their accounts is short, else "over-reserve".
+						const reason = !allowed.allowed ? allowed.reason : !choice ? "no-model" : choice.over.every((o) => o.reason === "account-short") ? "account-short" : "over-reserve";
 						const gapMs = auditCfg.minGapMs ?? 6 * HOUR;
 						const open = next.data.ownerCall;
 						const waiting = open && finite(open.ms) && !finite(open.answeredMs);
-						if (reason === "over-reserve" && !waiting && !(finite(next.data.reserveCallMs) && now - next.data.reserveCallMs < gapMs)) {
+						if ((reason === "over-reserve" || reason === "account-short") && !waiting && !(finite(next.data.reserveCallMs) && now - next.data.reserveCallMs < gapMs)) {
 							// Running the audit would itself eat the reserve: the owner decides instead (D26 owner-call), once per gap.
 							const over = choice.over.map((o) => ({ model: o.model, lane: o.lane, reason: o.reason, estimateUsd: o.estimateUsd ?? null, windows: (o.windows ?? []).filter((w) => w.over) }));
 							next.data.reserveCallMs = now;

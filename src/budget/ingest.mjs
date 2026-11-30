@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createTaskStoreReader, senpiTaskStoreDir } from "../collect/tasks.mjs";
 import { listDirSafe, readJsonSafe, readTextSafe, statSafe } from "../util/fsx.mjs";
+import { redact } from "../util/text.mjs";
 import { toMs } from "../util/time.mjs";
 import { extractEvents } from "./events.mjs";
 
@@ -312,7 +313,7 @@ export function createIngest({ paths, store, clock, config, readTaskStores }) {
 					const projectId = projectOfGoals(rootSessionId, goalsFor(rootSessionId), createdMs, graceMs);
 					if (projectId) {
 						if (!tasksByProject.has(projectId)) tasksByProject.set(projectId, []);
-						tasksByProject.get(projectId).push({ taskId: task.taskId, name: task.name ?? null, category: task.category ?? null, summary: task.summary ?? null, status: task.status ?? null, createdMs, endedMs: task.terminalAtMs ?? null, error: task.errorMessage ?? null, result: task.resultHead ?? null });
+						tasksByProject.get(projectId).push({ taskId: task.taskId, name: task.name ?? null, category: task.category ?? null, summary: task.summary ?? null, status: task.status ?? null, createdMs, endedMs: task.terminalAtMs ?? null, error: task.errorMessage ? redact(String(task.errorMessage)).slice(0, 400) : null, result: task.resultHead ? redact(task.resultHead).slice(0, 600) : null });
 					}
 					for (const file of listJsonl(path.join(storeDir, "children", task.taskId, "sessions"), true)) {
 						const stat = statSafe(file);

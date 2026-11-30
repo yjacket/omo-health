@@ -36,7 +36,7 @@ test("the bundle carries the step's stance and only the step's evidence", () => 
 		userRequests: [{ text: "show the token usage per session and keep it on screen only" }],
 		criteria: { total: 2, evidenced: 0, items: [{ id: "C001", scenario: "show the token usage per session and keep it", status: "pending" }, { id: "C002", scenario: "a reviewer approval receipt exists", status: "pending" }] },
 		delivered: { prUrl: "https://github.com/o/r/pull/21" },
-		children: [{ createdMs: Date.UTC(2026, 10, 30), category: "quick", summary: "rerun QA", status: "completed", result: "green" }],
+		children: [{ createdMs: Date.UTC(2026, 10, 30), category: "quick", summary: "rerun QA", status: "completed", result: `green ${"x".repeat(380)} sk-ant-abcdefgh12345678` }],
 		prChecks: [{ ms: Date.UTC(2026, 10, 30), text: "test\tpass\t1m" }],
 	};
 	const [one, two, three] = [1, 2, 3].map((tier) => buildBundle({ ...input, step: auditorStep(tier) }));
@@ -44,6 +44,7 @@ test("the bundle carries the step's stance and only the step's evidence", () => 
 	for (const bundle of [one, two, three]) assert.ok(bundle.includes("## Acceptance criteria"));
 	assert.ok(!one.includes("## Subagent tasks") && !one.includes("pull/21") && !one.includes("test\tpass"), "step 1 has no subagent or PR/CI evidence");
 	for (const bundle of [two, three]) for (const part of ["## Subagent tasks", "rerun QA", "result: green", "## Pull request and CI", "pull/21", "test\tpass\t1m"]) assert.ok(bundle.includes(part), `missing ${part}`);
+	assert.ok(!two.includes("sk-ant-abcd"), "a secret cut at the result's length limit is redacted first");
 	assert.match(one, /"id": "C001",[\s\S]*?"origin": "owner"/);
 	assert.match(one, /"id": "C002",[\s\S]*?"origin": "agent"/);
 });
@@ -79,7 +80,9 @@ test("the reserve check: the estimate must fit above the owner reserve in every 
 	assert.equal(reserveCheck({ states: [state(91, { calibrationHigh: null })], model, estimateUsd: 1, cfg }).fits, false, "uncalibrated and already past the line");
 	assert.equal(reserveCheck({ states: [state(50, { calibrationHigh: null })], model, estimateUsd: 1, cfg }).fits, true, "uncalibrated below the line");
 	assert.equal(reserveCheck({ states: [state(99, { account: "chatgpt-subscription/default" })], model, estimateUsd: 1, cfg }).fits, true, "another account's window is not drawn on");
-	assert.equal(estimateAuditUsd({ model, history: [{ model: "anthropic-subscription/claude-fable-5-2:medium", costUsd: 2 }, { model, costUsd: 6 }, { model: "x/y", costUsd: 100 }], cfg: { audit: { estimateUsd: 5 } } }), 4, "median of the same model's reported costs");
+	const medium = "anthropic-subscription/claude-fable-5-2:medium";
+	assert.equal(estimateAuditUsd({ model, history: [{ model: medium, costUsd: 2 }, { model, costUsd: 6 }, { model, costUsd: 8 }, { model: "x/y", costUsd: 100 }], cfg: { audit: { estimateUsd: 5 } } }), 7, "median of the same model's reported costs at the same level");
+	assert.equal(estimateAuditUsd({ model, history: [{ model: medium, costUsd: 1 }], cfg: { audit: { estimateUsd: 5 } } }), 5, "a cheap step-1 run never sets a higher step's estimate");
 	assert.equal(estimateAuditUsd({ model, history: [], cfg: DEFAULT_CONFIG.budget }), DEFAULT_CONFIG.budget.audit.estimateUsd);
 });
 

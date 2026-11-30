@@ -826,9 +826,11 @@ export function composeAuditOpinion({ sessionId, now, projectId, revision = 0, a
 export function composeBudgetOwnerCall({ sessionId, now, projectId, revision = 0, objective = "", ladder = {}, spentUsd = 0, approvedUsd = 0, over = [] }) {
 	// #45: a due audit whose estimated cost would pass the audit reserve on every usable auditor model calls the owner instead.
 	const reserve = ladder.basis === "audit-reserve";
-	const first = over[0];
+	const first = over.find((o) => o.reason === "over-reserve");
 	const why = reserve
-		? `a step-${ladder.step ?? "?"} review audit is due, but its estimated cost (${Number.isFinite(first?.estimateUsd) ? budgetUsd(first.estimateUsd) : "unknown"} on ${first?.model ?? "the auditor model"}) would pass the reserve the subscription windows keep for audits on every auditor model omo-health could use, so the audit did not run`
+		? first
+			? `a step-${ladder.step ?? "?"} review audit is due, but its estimated cost (${Number.isFinite(first.estimateUsd) ? budgetUsd(first.estimateUsd) : "unknown"} on ${first.model}) would pass the reserve the subscription windows keep for audits on every auditor model omo-health could use, so the audit did not run`
+			: `a step-${ladder.step ?? "?"} review audit is due, but the subscription account of every auditor model omo-health could use is already short, so the audit did not run`
 		: ladder.basis === "budget" && Number.isFinite(ladder.ratio)
 			? `${budgetUsd(spentUsd)} is spent, ${ladder.ratio.toFixed(1)}x the approved ${budgetUsd(approvedUsd)}`
 			: `the work has run ${ladder.rounds ?? "?"} review rounds without an approved budget`;
