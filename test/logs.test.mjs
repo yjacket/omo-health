@@ -244,6 +244,7 @@ test("senpi 2026.10.x log events (omo 5.1.44-5.1.51) are known by default", () =
 		["debug", "generated_shim_change_suppressed"],
 		["info", "registration_removed"],
 		["warn", "reload_slot_released"],
+		["warn", "config_link_refused"],
 	]);
 	const logs = new LogCollector({ logsDir: dir, full: true });
 	logs.read();
