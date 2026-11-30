@@ -226,6 +226,8 @@ test("senpi 2026.10.x log events (omo 5.1.44-5.1.51) are known by default", () =
 		["warn", "bash_spawn_stalled"],
 		["warn", "bash_auto_reap_failed"],
 		["warn", "custom_message_listener_failed"],
+		["warn", "external_message_admitted_emit_failed"],
+		["warn", "pending_input_hold_refusal_unrecorded"],
 	]);
 	write("fallback.log", [
 		["info", "refusal_pin_released"],
@@ -241,6 +243,7 @@ test("senpi 2026.10.x log events (omo 5.1.44-5.1.51) are known by default", () =
 		["error", "watcher_error"],
 		["debug", "generated_shim_change_suppressed"],
 		["info", "registration_removed"],
+		["warn", "reload_slot_released"],
 	]);
 	const logs = new LogCollector({ logsDir: dir, full: true });
 	logs.read();

@@ -71,6 +71,10 @@ export const KNOWN_EVENTS = {
 		// senpi 2026.11.10-2 (omo 5.1.69), warn: a listener threw after a custom message was written; the message and its
 		// delivery still count as written (agent-session.js _appendCustomMessage, senpi#6284).
 		"custom_message_listener_failed",
+		// senpi 2026.11.29-4 (omo 5.1.88), warn: an extension handler for external_message_admitted threw, or a refused
+		// held input could not be recorded in the pending-input journal (agent-session external admission / hold paths).
+		"external_message_admitted_emit_failed",
+		"pending_input_hold_refusal_unrecorded",
 	]),
 	"fallback.log": new Set([
 		"cooldown_noted",
@@ -116,6 +120,8 @@ export const KNOWN_EVENTS = {
 		"registration_rejected",
 		"reload_loop_stopped",
 		"watcher_error",
+		// senpi 2026.11.29-4 (omo 5.1.88), warn: a pending reload held its slot past the timeout and let it go.
+		"reload_slot_released",
 	]),
 };
 
