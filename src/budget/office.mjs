@@ -19,8 +19,10 @@ import { readReceipt } from "../act/inbox.mjs";
 import { readSubscriptionUsage } from "../collect/subscriptions.mjs";
 import { atomicWriteJson, readJsonSafe, removeSafe } from "../util/fsx.mjs";
 import { redact, truncate } from "../util/text.mjs";
-import { laneModels } from "../judge/lane.mjs";
-import { FIRST_USER_REQUESTS, MAX_HEALTH_NOTES, MAX_REVIEW_VERDICTS, MAX_USER_REQUESTS, auditModel, buildBundle, buildDigestInput } from "./audit.mjs";
+import { AUDIT_KINDS, auditorChain, auditorStep, chooseAuditor, estimateAuditUsd, reserveCheck } from "../audit/auditor-spec.mjs";
+import { laneModels, providerOfModel } from "../judge/lane.mjs";
+import { accountOf } from "./accounts.mjs";
+import { FIRST_USER_REQUESTS, MAX_CHILD_TASKS, MAX_HEALTH_NOTES, MAX_PR_CHECKS, MAX_REVIEW_VERDICTS, MAX_USER_REQUESTS, buildBundle, buildDigestInput } from "./audit.mjs";
 import { pollAudit, pollDigest, startAudit, startDigest } from "./audit-job.mjs";
 import { calibrate, epochs, externalPercent } from "./calibration.mjs";
 import { readCommands } from "./commands.mjs";
@@ -45,6 +47,8 @@ const SHARE_HISTORY_MS = 30 * DAY;
 // many attempts without an opinion the tier counts as spent so a permanently failing audit cannot loop (#24).
 const LADDER_ATTEMPTS = 3;
 const AUDIT_SPENDS_TIER = new Set(["done", "digesting", "running"]);
+// Owner requests the criterion-origin match reads (the oldest and the newest), more than the bundle shows verbatim.
+const ORIGIN_REQUESTS = 20;
 
 /** The highest ladder tier already spent, and how many attempts without an opinion each open tier has had. */
 function ladderState(audits) {
@@ -550,6 +554,11 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 				};
 			};
 			const bundleOf = (audit, digest) => buildBundle({
+				step: auditorStep(audit.step ?? audit.tier ?? 1),
+				ownerRequests: store.evidence(project.id, "request", { first: ORIGIN_REQUESTS, last: ORIGIN_REQUESTS }).items,
+				children: (ing.tasks?.get(project.id) ?? []).slice(-MAX_CHILD_TASKS),
+				prs: store.evidence(project.id, "pr", { last: MAX_PR_CHECKS }).items,
+				prChecks: store.evidence(project.id, "pr-check", { last: MAX_PR_CHECKS }).items,
 				project: { id: project.id, auditId: audit.auditId, sessionId: project.sessionId, status: next.status, revision: next.revision, approvedUsd: approvedOf(next), pending: next.data.pending, estimates: next.data.estimates },
 				goal: info?.goal ?? null,
 				criteria,
@@ -599,12 +608,25 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 					const last = audits.at(-1) ?? null;
 					const newEvidence = !last || (ladderDue && !ladderRetry) || reasons.includes("change-review") || reasons.includes("session-day");
 					const allowed = auditAllowed({ project: next, history: auditHistory(), now, cfg: budget, newEvidence });
-					const mainModel = latestModelStmt.get(project.sessionId)?.model ?? null;
-					const model = allowed.allowed ? auditModel({ topModels: auditCfg.topModels, efforts: auditCfg.efforts, mainModel, tier, loggedIn: providersNow(), accountState }) : null;
+					// The auditor definition (#45): this audit's step, then the first audit.lanes model that is logged in, whose
+					// account is not short and whose estimated cost fits the audit reserve. Every usable model over: call the owner.
+					const kind = ladderDue ? "budget-ladder" : reasons.includes("session-day") ? "session-day" : "change-review";
+					const spec = AUDIT_KINDS[kind];
+					const auditor = auditorStep(tier);
+					const loggedIn = providersNow();
+					const history = store.listProjects().flatMap((p) => p.data?.audits ?? []).sort((a, b) => (a.ms ?? 0) - (b.ms ?? 0));
+					const check = (candidate) => {
+						const account = accountOf(providerOfModel(candidate), budget.providerAliases);
+						if (account && accountState(account) === "short") return { fits: false, reason: "account-short" };
+						if (!spec.reserveCheck) return { fits: true };
+						return { ...reserveCheck({ states, model: candidate, estimateUsd: estimateAuditUsd({ model: candidate, history, cfg: budget }), cfg: budget }), reason: "over-reserve" };
+					};
+					const choice = allowed.allowed ? chooseAuditor({ chain: auditorChain(paths, current), step: auditor, effort: spec.effort, usable: (candidate) => loggedIn.has(providerOfModel(candidate)), check }) : null;
+					const model = choice?.model ?? null;
 					if (allowed.allowed && model) {
 						const audit = {
 							auditId: `budget-${createHash("sha256").update(project.id).digest("hex").slice(0, 10)}-${now}`,
-							ms: now, status: "digesting", model, tier: ladderDue ? step.tier : null, ladder: ladderOf(), triggers: reasons,
+							ms: now, status: "digesting", model, lane: choice.lane, kind, step: auditor.step, tier: ladderDue ? step.tier : null, ladder: ladderOf(), triggers: reasons,
 							costUsd: null, costStatus: null, spentUsd: projectSpend.costUsd, roundsCount: rounds.length,
 						};
 						const digestModel = laneModels(paths, auditCfg.digestLane)[0] ?? null;
@@ -620,12 +642,25 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 						} else record = launch({ ...audit, digest: "no-model" }, null);
 						next.data.audits = [...audits, record];
 						if (reasons.includes("session-day")) next.data.sessionDayAuditMs = now;
-					} else if (!finite(next.data.auditDeferredMs) || now - next.data.auditDeferredMs >= (auditCfg.minGapMs ?? 6 * HOUR)) {
-						// Visible deferral, never a weak-model fallback.
-						const reason = allowed.allowed ? "no-model" : allowed.reason;
-						next.data.auditDeferredMs = now;
-						next.data.auditDeferredReason = reason;
-						appendEvent({ projectId: project.id, kind: "audit-deferred", data: { reason, reasons } });
+					} else {
+						const reason = !allowed.allowed ? allowed.reason : choice ? "over-reserve" : "no-model";
+						const gapMs = auditCfg.minGapMs ?? 6 * HOUR;
+						const open = next.data.ownerCall;
+						const waiting = open && finite(open.ms) && !finite(open.answeredMs);
+						if (reason === "over-reserve" && !waiting && !(finite(next.data.reserveCallMs) && now - next.data.reserveCallMs < gapMs)) {
+							// Running the audit would itself eat the reserve: the owner decides instead (D26 owner-call), once per gap.
+							const over = choice.over.map((o) => ({ model: o.model, lane: o.lane, reason: o.reason, estimateUsd: o.estimateUsd ?? null, windows: (o.windows ?? []).filter((w) => w.over) }));
+							next.data.reserveCallMs = now;
+							next.data.ownerCall = { ms: now, basis: "audit-reserve", step: auditor.step, ratio: step.ratio, rounds: step.rounds, over };
+							created.push(composeBudgetOwnerCall({ sessionId: project.sessionId, now, projectId: project.id, revision: next.revision, objective, ladder: { basis: "audit-reserve", step: auditor.step }, spentUsd: projectSpend.costUsd, approvedUsd: approvedOf(next), over }));
+							appendEvent({ projectId: project.id, kind: "owner-call", data: next.data.ownerCall });
+						}
+						if (!finite(next.data.auditDeferredMs) || now - next.data.auditDeferredMs >= gapMs) {
+							// Visible deferral, never a weak-model fallback.
+							next.data.auditDeferredMs = now;
+							next.data.auditDeferredReason = reason;
+							appendEvent({ projectId: project.id, kind: "audit-deferred", data: { reason, reasons } });
+						}
 					}
 				}
 			}

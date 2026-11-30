@@ -183,10 +183,10 @@ export const DEFAULT_CONFIG = Object.freeze({
 		calibration: { minIntervalPercent: 2, minIntervals: 10, minCoveragePercent: 20, maxGapMs: 2 * H, earlyDropPercent: 5 },
 		audit: {
 			enabled: true,
-			// The auditor is the top model of the main session's own family, thinking harder at each ladder tier
-			// (src/budget/audit.mjs auditModel); the quick lane's first model summarizes the raw evidence for it first.
-			topModels: { claude: "anthropic-subscription/claude-fable-5-2", gpt: "chatgpt-subscription/gpt-6.2-astra" },
-			efforts: ["high", "xhigh", "max"],
+			// The auditor (src/audit/auditor-spec.mjs): the first usable model of the top-level `audit.lanes` chain, at the
+			// step's effort, whose estimated cost fits the audit reserve. estimateUsd is that estimate until an audit of the
+			// same model has reported its cost. The quick lane's first model summarizes the raw evidence for it first.
+			estimateUsd: 5,
 			digestLane: "quick",
 			// Ladder (src/budget/metrics.mjs ladder): past these multiples of the approved budget, or with no budget past
 			// these review rounds, tiers 1-3 audit; past ownerMultiple / ownerRounds the session is asked to call the owner.

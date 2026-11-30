@@ -301,6 +301,8 @@ export function createIngest({ paths, store, clock, config, readTaskStores }) {
 
 			// Subagent transcripts: every task record created inside the backfill window.
 			const cwds = [...new Set([...sessions.values()].map((s) => s.cwd).filter(Boolean))];
+			// Per project, what each subagent was started for and how it ended: the step-2 audit evidence (#45).
+			const tasksByProject = new Map();
 			for (const { storeDir, tasks } of readStores(cwds) ?? []) {
 				for (const task of tasks ?? []) {
 					const createdMs = task.createdAtMs;
@@ -308,6 +310,10 @@ export function createIngest({ paths, store, clock, config, readTaskStores }) {
 					const rootSessionId = task.rootSessionId ?? task.parentSessionId;
 					if (!rootSessionId) continue;
 					const projectId = projectOfGoals(rootSessionId, goalsFor(rootSessionId), createdMs, graceMs);
+					if (projectId) {
+						if (!tasksByProject.has(projectId)) tasksByProject.set(projectId, []);
+						tasksByProject.get(projectId).push({ taskId: task.taskId, name: task.name ?? null, category: task.category ?? null, summary: task.summary ?? null, status: task.status ?? null, createdMs, endedMs: task.terminalAtMs ?? null, error: task.errorMessage ?? null, result: task.resultHead ?? null });
+					}
 					for (const file of listJsonl(path.join(storeDir, "children", task.taskId, "sessions"), true)) {
 						const stat = statSafe(file);
 						if (!stat || !stat.isFile()) continue;
@@ -342,7 +348,8 @@ export function createIngest({ paths, store, clock, config, readTaskStores }) {
 			}
 			work.sort((a, b) => a.stat.mtimeMs - b.stat.mtimeMs || (a.file < b.file ? -1 : 1));
 
-			const result = { files: 0, bytes: 0, inserted: 0, progress, goals, sessions, rounds: [], blocks: [], criteria: new Map() };
+			for (const list of tasksByProject.values()) list.sort((a, b) => a.createdMs - b.createdMs);
+			const result = { files: 0, bytes: 0, inserted: 0, progress, goals, sessions, rounds: [], blocks: [], criteria: new Map(), tasks: tasksByProject };
 			for (const item of work) {
 				if (budgetBytes <= 0) break;
 				const length = Math.min(item.stat.size - item.offset, budgetBytes);

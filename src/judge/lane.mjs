@@ -20,7 +20,7 @@ export function providerOfModel(model) {
 }
 
 /** Provider names the machine is logged in to: the KEYS of auth.json, never its values. */
-function loggedInProviders(authFile) {
+export function loggedInProviders(authFile) {
 	try {
 		return new Set(Object.keys(JSON.parse(fs.readFileSync(authFile, "utf8")) ?? {}));
 	} catch {
@@ -28,20 +28,24 @@ function loggedInProviders(authFile) {
 	}
 }
 
-/**
- * The lane's models whose provider is logged in, in lane order. An unreadable or unparsable omo.jsonc / auth.json
- * is the same as an empty lane, and a lane that does not exist has no models.
- */
-export function laneModels(paths, lane) {
+/** The lane's models as omo.jsonc lists them, logged in or not. An unreadable or unparsable omo.jsonc is an empty lane. */
+export function laneConfigModels(paths, lane) {
 	let models;
 	try {
 		models = parseJsonc(fs.readFileSync(paths.omoJsonc, "utf8"))?.["[native]"]?.categories?.[lane]?.models;
 	} catch {
 		return [];
 	}
-	if (!Array.isArray(models)) return [];
+	return Array.isArray(models) ? models.filter((model) => typeof model === "string" && model.length > 0) : [];
+}
+
+/**
+ * The lane's models whose provider is logged in, in lane order. An unreadable or unparsable omo.jsonc / auth.json
+ * is the same as an empty lane, and a lane that does not exist has no models.
+ */
+export function laneModels(paths, lane) {
 	const providers = loggedInProviders(paths.authFile);
-	return models.filter((model) => typeof model === "string" && providers.has(providerOfModel(model)));
+	return laneConfigModels(paths, lane).filter((model) => providers.has(providerOfModel(model)));
 }
 
 /**

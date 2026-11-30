@@ -1,7 +1,8 @@
-// C-audit: the evidence bundle, owner question, strict opinion schema, model choice, guarded argv and
-// json-mode output parsing for one budget audit. Pure except for reading the caller's inputs.
-import { accountOf } from "./accounts.mjs";
-import { GUARD_FLAGS, assertGuardFlags, modelFamily, providerOfModel } from "../judge/lane.mjs";
+// C-audit: the evidence bundle, owner question, strict opinion schema, guarded argv and json-mode output parsing for
+// one budget audit. The step (effort, stance, evidence scope) and the model come from the auditor definition
+// (src/audit/auditor-spec.mjs). Pure except for reading the caller's inputs.
+import { EVIDENCE, auditorStep } from "../audit/auditor-spec.mjs";
+import { GUARD_FLAGS, assertGuardFlags } from "../judge/lane.mjs";
 import { redact, truncate } from "../util/text.mjs";
 
 /** Hard cap of the markdown evidence bundle. */
@@ -19,6 +20,11 @@ export const MAX_HEALTH_NOTES = 6;
 export const MAX_GOAL_CHARS = 6000;
 /** Characters of the quick model's digest the auditor reads. */
 export const MAX_DIGEST_CHARS = 12000;
+/** Subagent tasks (newest) and PR/CI observations (newest) a step-2 or step-3 bundle lists. */
+export const MAX_CHILD_TASKS = 20;
+export const MAX_PR_CHECKS = 5;
+/** Consecutive words of a criterion an owner request must contain for the criterion to count as owner-given. */
+const ORIGIN_WORDS = 6;
 
 /** What the quick-lane digest run must produce from the raw evidence (owner decision: the auditor reads a summary). */
 export const DIGEST_INSTRUCTION = [
@@ -217,7 +223,54 @@ function capped(lines) {
 	return `${text.slice(0, MAX_BUNDLE_CHARS - marker.length)}${marker}`;
 }
 
-export function buildBundle({ project, goal, criteria, rounds = [], recentSteps = [], userRequests = [], reviews = null, healthNotes = [], earlierAudits = [], delivered = null, digest = null, ladder = null, indicators, triggers, ref, treasury } = {}) {
+function words(text) {
+	return String(text ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+/**
+ * Who added each acceptance criterion (#45). The ulw-loop criteria record no author, and the agent writes every one of
+ * them, so a criterion counts as owner-given only when an owner request contains its wording: six consecutive words of
+ * the scenario (all of them when it is shorter). Everything else is agent-added.
+ */
+export function criteriaWithOrigin(criteria, ownerRequests = []) {
+	if (!isObject(criteria) || !Array.isArray(criteria.items)) return criteria;
+	const said = (Array.isArray(ownerRequests) ? ownerRequests : []).map((request) => ` ${words(isObject(request) ? request.text : request).join(" ")} `);
+	const quoted = (scenario) => {
+		const list = words(scenario);
+		if (list.length === 0) return false;
+		const size = Math.min(ORIGIN_WORDS, list.length);
+		for (let i = 0; i + size <= list.length; i++) {
+			const run = ` ${list.slice(i, i + size).join(" ")} `;
+			if (said.some((text) => text.includes(run))) return true;
+		}
+		return false;
+	};
+	return { ...criteria, items: criteria.items.map((item) => ({ ...item, origin: quoted(item?.scenario) ? "owner" : "agent" })) };
+}
+
+function childLines(children) {
+	return (Array.isArray(children) ? children : []).slice(-MAX_CHILD_TASKS).map((task) => {
+		const when = isFiniteNumber(task.createdMs) ? new Date(task.createdMs).toISOString() : "-";
+		const who = [task.category, task.name].filter(Boolean).join(" ") || "task";
+		const outcome = [task.status ?? "unknown", task.error ? `error: ${truncate(String(task.error), 200)}` : null].filter(Boolean).join(", ");
+		const result = task.result ? `\n  result: ${truncate(String(task.result), 400).replace(/\s+/g, " ")}` : "";
+		return `- ${when} ${who} (${outcome}): why: ${truncate(String(task.summary ?? ""), 300).replace(/\s+/g, " ") || "not recorded"}${result}`;
+	});
+}
+
+function prLines({ delivered, prs = [], prChecks = [] }) {
+	const links = [...new Set((Array.isArray(prs) ? prs : []).map((pr) => pr?.url).filter(Boolean))];
+	const checks = (Array.isArray(prChecks) ? prChecks : []).slice(-MAX_PR_CHECKS).map((check) =>
+		`- ${isFiniteNumber(check.ms) ? new Date(check.ms).toISOString() : "-"}:\n${String(check.text ?? "").split("\n").map((line) => `    ${line}`).join("\n")}`);
+	return [
+		`First pull request seen: ${delivered ? jsonBlock(delivered) : "none"}`,
+		`Pull requests the session linked: ${links.length > 0 ? links.join(", ") : "none"}`,
+		`Latest PR state and check lines in the session's tool output, newest last:\n${checks.length > 0 ? checks.join("\n") : "none"}`,
+	].join("\n\n");
+}
+
+export function buildBundle({ step = auditorStep(1), project, goal, criteria, rounds = [], recentSteps = [], userRequests = [], ownerRequests = userRequests, reviews = null, healthNotes = [], earlierAudits = [], delivered = null, children = [], prs = [], prChecks = [], digest = null, ladder = null, indicators, triggers, ref, treasury } = {}) {
+	const scope = new Set(step.scope);
 	const requests = (Array.isArray(userRequests) ? userRequests : []).map((request) => {
 		const at = isObject(request) && isFiniteNumber(request.ms) ? ` (${new Date(request.ms).toISOString()})` : "";
 		return `### Request${at}\n\n${redact(String(isObject(request) ? request.text ?? "" : request))}`;
@@ -231,11 +284,18 @@ export function buildBundle({ project, goal, criteria, rounds = [], recentSteps 
 	});
 
 	const lines = ["# Budget audit bundle", "", "## Question", "", AUDIT_QUESTION];
+	section(lines, `Stance (review step ${step.step} of 3)`, step.prompt);
 	section(lines, "Project", jsonBlock(project));
 	section(lines, "Owner requests (first and latest, verbatim)", requests.length > 0 ? requests.join("\n\n") : "not recorded");
 	section(lines, "Goal (as the agent registered it)", jsonBlock(goalView));
-	section(lines, "Acceptance criteria (per-criterion status)", jsonBlock(criteria));
-	section(lines, "Delivered", jsonBlock(delivered));
+	if (scope.has(EVIDENCE.CRITERIA)) {
+		section(lines, "Acceptance criteria (per-criterion status; origin owner = an owner request contains its wording, agent = the agent added it)", jsonBlock(criteriaWithOrigin(criteria, ownerRequests)));
+	}
+	if (scope.has(EVIDENCE.CHILDREN)) {
+		const list = childLines(children);
+		section(lines, "Subagent tasks (why each was started and how it ended, newest last)", list.length > 0 ? list.join("\n") : "none");
+	}
+	if (scope.has(EVIDENCE.PR)) section(lines, "Pull request and CI (as the session last saw them; omo-health does not query GitHub)", prLines({ delivered, prs, prChecks }));
 	section(lines, "Ladder", jsonBlock(ladder));
 	section(lines, "Indicators", jsonBlock(indicators));
 	section(lines, "Triggers", jsonBlock(triggers));
@@ -248,24 +308,6 @@ export function buildBundle({ project, goal, criteria, rounds = [], recentSteps 
 		section(lines, "Evidence digest (quick-model summary of reviewer runs, recent work and earlier notes)", `${reviews?.spawns ?? 0} reviewer spawns, ${reviews?.verdictTotal ?? 0} verdicts recorded.\n\n${redact(truncate(digest.trim(), MAX_DIGEST_CHARS))}`);
 	} else rawSections(lines, { reviews, healthNotes, recentSteps });
 	return capped(lines);
-}
-
-/**
- * The auditor of one ladder tier (owner decision 2026-11-25): the top model of the main session's own family
- * (`topModels[family]`, e.g. claude -> Fable), thinking at `efforts[tier - 1]`. Null when the family has no top model,
- * its provider is not logged in, or its subscription account is `short`: the audit is then deferred, never handed to
- * a weaker model.
- */
-export function auditModel({ topModels = {}, efforts = [], mainModel, tier, loggedIn = new Set(), accountState = () => "ok" } = {}) {
-	if (typeof mainModel !== "string" || !mainModel) return null;
-	const base = topModels?.[modelFamily(mainModel)];
-	const effort = efforts[Math.max(1, Math.min(tier, efforts.length)) - 1];
-	if (typeof base !== "string" || !base || !effort) return null;
-	const provider = providerOfModel(base);
-	if (!provider || !loggedIn.has(provider)) return null;
-	const account = accountOf(provider);
-	if ((account ? accountState(account) : undefined) === "short") return null;
-	return `${base}:${effort}`;
 }
 
 /** Raw evidence the quick digest reads: reviewer verdicts, health notes and recent steps, newest last, redacted. */

@@ -17,6 +17,12 @@ export const REQUEST_CHARS = 4000;
 export const VERDICT_CHARS = 1500;
 export const NOTE_CHARS = 1200;
 const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
+// What a tool result says about a pull request's state and checks (`gh pr checks` rows, `gh pr view --json` fields):
+// a step-2 audit reads the latest of these to tell finished work from open work (#45). omo-health never asks GitHub.
+const PR_CHECK_LINE = /^\S[^\t\n]*\t(pass|fail|pending|skipping|cancel)\t/i;
+const PR_STATE_LINE = /"(state|mergeStateStatus|conclusion)"\s*:\s*"(OPEN|MERGED|CLOSED|CLEAN|BLOCKED|DIRTY|UNSTABLE|SUCCESS|FAILURE)"/;
+export const PR_CHECK_LINES = 12;
+export const PR_CHECK_CHARS = 800;
 // An owner answer to a question: the question tool's result with status answered, or the answer to a deferred question
 // delivered as a user message. A timeout, a pending acknowledgement and any other user message (agents type into panes
 // too) are not answers.
@@ -126,8 +132,11 @@ export function extractEvents(entry, ctx = {}) {
 		if (QUESTION_TOOL.test(String(entry.message.toolName ?? "")) && entry.message.details?.status === "answered") {
 			evidence.push({ kind: "owner-answer", data: { via: "question-tool" } });
 		}
-		const url = textOf(entry.message.content).match(PR_URL)?.[0];
+		const output = textOf(entry.message.content);
+		const url = output.match(PR_URL)?.[0];
 		if (url) evidence.push({ kind: "pr", data: { url } });
+		const checks = output.split(/\r?\n/).filter((line) => PR_CHECK_LINE.test(line) || PR_STATE_LINE.test(line)).slice(0, PR_CHECK_LINES);
+		if (checks.length > 0) evidence.push({ kind: "pr-check", data: { text: redact(checks.join("\n")).slice(0, PR_CHECK_CHARS) } });
 		return result;
 	}
 	if (entry.type !== "message" || !entry.message || entry.message.role !== "assistant") return result;

@@ -1,0 +1,9 @@
+// The auditor chain (audit.lanes: ultrabrain -> architect -> deep-high, src/audit/auditor-spec.mjs). Only the
+// chatgpt-subscription provider is logged in (agent/auth.json), so the audit runs on ultrabrain's GPT model.
+{
+	"[native]": {
+		"categories": {
+			"ultrabrain": { "models": ["chatgpt-subscription/gpt-6.2-astra"] },
+		},
+	},
+}

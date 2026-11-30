@@ -274,7 +274,7 @@ export const BUDGET_AUDIT_STATUS_LABELS = Object.freeze({ running: "감사 중",
 export const BUDGET_TRIGGER_LABELS = Object.freeze({ rounds: "회차 반복", budget: "예산 초과", "after-accept": "충족 뒤 지출", descendants: "하위 작업 지출", "estimate-outlier": "견적 이탈", "change-review": "변경 검토" });
 
 /** Why an audit was deferred (snapshot projects[].auditDeferred reason). */
-export const BUDGET_AUDIT_DEFERRED_LABELS = Object.freeze({ "no-model": "쓸 모델 없음", "in-flight": "감사 진행 중", "project-day-cap": "프로젝트 하루 한도", "day-cap": "하루 한도", "min-gap": "간격 부족", "start-failed": "시작 실패" });
+export const BUDGET_AUDIT_DEFERRED_LABELS = Object.freeze({ "no-model": "쓸 모델 없음", "in-flight": "감사 진행 중", "project-day-cap": "프로젝트 하루 한도", "day-cap": "하루 한도", "min-gap": "간격 부족", "start-failed": "시작 실패", "over-reserve": "감사 예비분 초과" });
 
 const label = (table, key, fallback) => (typeof key === "string" && Object.hasOwn(table, key) ? table[key] : fallback);
 

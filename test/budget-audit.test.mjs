@@ -7,13 +7,13 @@ import {
 	MAX_BUNDLE_CHARS,
 	MAX_RECENT_STEP_CHARS,
 	auditArgs,
-	auditModel,
 	buildBundle,
 	buildDigestInput,
 	digestArgs,
 	parseOutput,
 	validateOpinion,
 } from "../src/budget/audit.mjs";
+import { auditorStep } from "../src/audit/auditor-spec.mjs";
 import { GUARD_FLAGS } from "../src/judge/lane.mjs";
 
 // json-mode event shape verified from senpi:
@@ -66,8 +66,9 @@ test("buildBundle caps at 60000 chars and redacts recent steps", () => {
 	assert.ok(steps.every((line) => line.length <= MAX_RECENT_STEP_CHARS + 2));
 });
 
-test("buildBundle carries reviewer verdicts, delivery, notes and earlier opinions", () => {
+test("buildBundle carries reviewer verdicts, delivery (from step 2), notes and earlier opinions", () => {
 	const bundle = buildBundle({
+		step: auditorStep(2),
 		goal: { objective: "criterion 1: a plan-reviewer unconditional approval receipt exists" },
 		criteria: { total: 2, evidenced: 1, allEvidencedMs: null, items: [{ goal: "Delivery", id: "C001", scenario: "PR open", status: "pass", evidenced: true }] },
 		reviews: { spawns: 107, verdictTotal: 107, verdicts: [{ ms: Date.UTC(2026, 10, 22, 8), agent: "plan-reviewer", model: "chatgpt-subscription/gpt-6.2-astra", status: "completed", text: "name:r30 result:**[REJECT]** session identity" }] },
@@ -133,20 +134,6 @@ test("validateOpinion enforces advice length and identity", () => {
 	const wrong = validateOpinion({ ...OPINION, auditId: "other" }, { auditId: "audit-1", projectId: "sess-1:goal-1" });
 	assert.equal(wrong.ok, false);
 	assert.ok(wrong.errors.some((error) => error.includes("does not match")));
-});
-
-test("auditModel is the main session family's top model at the tier's effort, or null when that family cannot run", () => {
-	const topModels = { claude: "anthropic-subscription/claude-fable-5-2", gpt: "chatgpt-subscription/gpt-6.2-astra" };
-	const efforts = ["high", "xhigh", "max"];
-	const loggedIn = new Set(["anthropic-subscription", "chatgpt-subscription"]);
-	const pick = (mainModel, tier, extra = {}) => auditModel({ topModels, efforts, mainModel, tier, loggedIn, ...extra });
-	assert.deepEqual([1, 2, 3].map((tier) => pick("claude-opus-5-5", tier)), ["anthropic-subscription/claude-fable-5-2:high", "anthropic-subscription/claude-fable-5-2:xhigh", "anthropic-subscription/claude-fable-5-2:max"]);
-	assert.equal(pick("gpt-6-astra", 2), "chatgpt-subscription/gpt-6.2-astra:xhigh");
-	// The family's own account short or logged out: deferred, never handed to another family.
-	assert.equal(pick("gpt-6-astra", 1, { accountState: (a) => (a.startsWith("chatgpt") ? "short" : "ok") }), null);
-	assert.equal(pick("claude-opus-5-5", 1, { loggedIn: new Set(["chatgpt-subscription"]) }), null);
-	assert.equal(pick("deepseek-v4", 1), null, "a family with no top model");
-	assert.equal(pick(null, 1), null);
 });
 
 test("the digest reads the raw verdicts, notes and steps with every guard flag; the bundle with a digest drops them", () => {

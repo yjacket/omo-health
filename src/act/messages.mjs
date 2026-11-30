@@ -823,12 +823,17 @@ export function composeAuditOpinion({ sessionId, now, projectId, revision = 0, a
  * Past the ladder's last tier (4x the approved budget, or 40 review rounds without one) the owner decides: the session
  * is asked once to put the question to them. Nothing is stopped; the owner's answer is the session's to act on.
  */
-export function composeBudgetOwnerCall({ sessionId, now, projectId, revision = 0, objective = "", ladder = {}, spentUsd = 0, approvedUsd = 0 }) {
-	const why = ladder.basis === "budget" && Number.isFinite(ladder.ratio)
-		? `${budgetUsd(spentUsd)} is spent, ${ladder.ratio.toFixed(1)}x the approved ${budgetUsd(approvedUsd)}`
-		: `the work has run ${ladder.rounds ?? "?"} review rounds without an approved budget`;
+export function composeBudgetOwnerCall({ sessionId, now, projectId, revision = 0, objective = "", ladder = {}, spentUsd = 0, approvedUsd = 0, over = [] }) {
+	// #45: a due audit whose estimated cost would pass the audit reserve on every usable auditor model calls the owner instead.
+	const reserve = ladder.basis === "audit-reserve";
+	const first = over[0];
+	const why = reserve
+		? `a step-${ladder.step ?? "?"} review audit is due, but its estimated cost (${Number.isFinite(first?.estimateUsd) ? budgetUsd(first.estimateUsd) : "unknown"} on ${first?.model ?? "the auditor model"}) would pass the reserve the subscription windows keep for audits on every auditor model omo-health could use, so the audit did not run`
+		: ladder.basis === "budget" && Number.isFinite(ladder.ratio)
+			? `${budgetUsd(spentUsd)} is spent, ${ladder.ratio.toFixed(1)}x the approved ${budgetUsd(approvedUsd)}`
+			: `the work has run ${ladder.rounds ?? "?"} review rounds without an approved budget`;
 	const content = [
-		`${BUDGET_PREFIX} Owner decision needed for project "${projectId}" (revision ${revision}, "${truncate(objective, 120)}"): ${why}, past the last review tier.`,
+		`${BUDGET_PREFIX} Owner decision needed for project "${projectId}" (revision ${revision}, "${truncate(objective, 120)}"): ${why}${reserve ? "" : ", past the last review tier"}.`,
 		"Before your next step, ask the owner with the question tool whether to continue, narrow the goal, or stop. Say what is already delivered, what remains, and what it has cost; include the latest review opinion's recommendation if there is one.",
 		"Nothing was stopped or changed; the owner's answer decides.",
 	].join("\n");

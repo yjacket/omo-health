@@ -59,6 +59,9 @@ function setup(t, { sid = SID } = {}) {
 	const paths = resolvePaths({ USERPROFILE: root, OMO_HEALTH_HOME: path.join(root, "health"), OMO_HEALTH_OMO_HOME: path.join(root, "omo") });
 	const cwd = path.join(root, "proj");
 	fs.mkdirSync(cwd, { recursive: true });
+	// The auditor chain (audit.lanes: ultrabrain -> architect -> deep-high) as omo.jsonc lists it.
+	fs.mkdirSync(path.dirname(paths.omoJsonc), { recursive: true });
+	fs.writeFileSync(paths.omoJsonc, JSON.stringify({ "[native]": { categories: { ultrabrain: { models: ["anthropic-subscription/claude-fable-5-2:max"] }, architect: { models: ["chatgpt-subscription/gpt-6.2-astra"] } } } }));
 	const dir = path.join(paths.sessionsDir, "--proj--");
 	const file = path.join(dir, `2026-11-10T00-00-00-000Z_${sid}.jsonl`);
 	const db = openDb({ file: ":memory:" });
@@ -84,7 +87,7 @@ function setup(t, { sid = SID } = {}) {
 			fs.mkdirSync(goalDir, { recursive: true });
 			fs.writeFileSync(path.join(goalDir, `${sid}.json`), JSON.stringify({ version: 1, goal: { status: "active", ...goal } }));
 		},
-		// The transcripts' main model is Claude Opus, so the auditor is the Claude top model (budget.audit.topModels).
+		// The auditor is the first logged-in model of the audit.lanes chain: Fable from ultrabrain.
 		office({ runner = createFakeRunner(), loggedIn = ["anthropic-subscription"] } = {}) {
 			runner.jobDir = (jobId) => path.join(paths.health.jobsDir, jobId);
 			return createBudgetOffice({ paths, db, clock, config, runner, loggedInProviders: () => new Set(loggedIn) });
@@ -709,7 +712,7 @@ function ticks(office, c, n = 3) {
 	return out;
 }
 
-test("(r) past 10 review rounds without a budget, the Claude session's top Claude model audits once at high effort", (t) => {
+test("(r) past 10 review rounds without a budget, the first audit.lanes model audits once at step 1 (medium, neutral, step-1 evidence)", (t) => {
 	const c = setup(t);
 	const pid = `${c.sid}:g1`;
 	reviewLoop(c);
@@ -717,14 +720,15 @@ test("(r) past 10 review rounds without a budget, the Claude session's top Claud
 	ticks(c.office({ runner, loggedIn: ["chatgpt-subscription", "anthropic-subscription"] }), c);
 	assert.equal(runner.starts.length, 1, "one audit, not one per tick");
 	const args = runner.starts[0].args;
-	assert.equal(args[args.indexOf("--model") + 1], "anthropic-subscription/claude-fable-5-2:high", "the main session's family, tier 1 effort");
+	assert.equal(args[args.indexOf("--model") + 1], "anthropic-subscription/claude-fable-5-2:medium", "ultrabrain's model at step 1 effort, its lane level replaced");
 	for (const flag of ["--no-tools", "--no-session"]) assert.ok(args.includes(flag), `the auditor stays tool-less (${flag})`);
 	const audit = c.store.getProject(pid).data.audits.at(-1);
 	assert.deepEqual([audit.tier, audit.ladder.basis, audit.digest], [1, "rounds", "no-model"]);
 	const bundle = fs.readFileSync(args.find((a) => a.startsWith("@")).slice(1), "utf8");
-	for (const part of ["plan approval 은 이 자리에서 모두 허가하니", "plan-reviewer unconditional approval receipt", "**[REJECT]** round 29 edge case", "11 reviewer spawns", "https://github.com/yjacket/omo-health/pull/21", "## Ladder"]) {
+	for (const part of ["plan approval 은 이 자리에서 모두 허가하니", "plan-reviewer unconditional approval receipt", "**[REJECT]** round 29 edge case", "11 reviewer spawns", "## Stance (review step 1 of 3)", "Stance for this review: neutral.", "## Ladder"]) {
 		assert.ok(bundle.includes(part), `bundle misses ${part}`);
 	}
+	assert.ok(!bundle.includes("## Pull request and CI") && !bundle.includes("## Subagent tasks"), "step 1 reads no PR/CI or subagent evidence");
 	assert.deepEqual(c.store.rounds(pid).map((r) => r.round), Array.from({ length: 11 }, (_, i) => 19 + i), "\"Plan review r19\" counts as round 19");
 });
 
@@ -733,7 +737,7 @@ test("(r2) the quick lane summarizes the raw evidence first; the auditor reads t
 	reviewLoop(c);
 	fs.mkdirSync(path.dirname(c.paths.authFile), { recursive: true });
 	fs.writeFileSync(c.paths.authFile, JSON.stringify({ opengateway: { type: "api" }, "anthropic-subscription": { type: "oauth" } }));
-	fs.writeFileSync(c.paths.omoJsonc, JSON.stringify({ "[native]": { categories: { quick: { models: ["opengateway/deepseek/deepseek-v4.1-flash:low"] } } } }));
+	fs.writeFileSync(c.paths.omoJsonc, JSON.stringify({ "[native]": { categories: { quick: { models: ["opengateway/deepseek/deepseek-v4.1-flash:low"] }, ultrabrain: { models: ["anthropic-subscription/claude-fable-5-2"] } } } }));
 	const runner = createFakeRunner({ outcomes: {
 		"budget-digest": { status: "done", result: { opinionText: "DIGEST: 11 rejections, all ledger edge cases", usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01 } } },
 		"budget-audit": { status: "running" },
@@ -801,6 +805,7 @@ test("(r4) a rule audit below 1x spends no tier: tier 1 still audits when spend 
 	assert.equal(runner.starts.length, 1, "the change review runs");
 	const rule = project.data.audits.at(-1);
 	assert.deepEqual([rule.tier, rule.ladder.basis, rule.triggers], [null, "rule", ["change-review"]], "the office records the rule audit without a tier");
+	assert.deepEqual([rule.kind, rule.step, rule.model], ["change-review", 1, "anthropic-subscription/claude-fable-5-2:medium"], "the change review reads the auditor definition: step 1 below 1x");
 	Object.assign(job, {
 		status: "done",
 		stdout: `${JSON.stringify({ type: "message_end", message: { role: "assistant", model: "claude-fable-5-2", content: [{ type: "text", text: JSON.stringify({ v: 2, auditId: rule.auditId, projectId: pid, assessment: "waste-likely", confidence: 0.8, criteriaStatus: "unknown", situation: "Rounds reran the same QA pass.", criteria: [], counterevidence: "", decides: [{ who: "agent", what: "Whether to stop the reruns." }], findings: [{ pattern: "repeated-qa-without-acceptance-gain", evidence: "the same QA reran", explanation: "no new acceptance evidence" }], advice: "Stop rerunning the full QA pass; verify only the two new failure paths.", allocationOpinion: { assessment: "revise", reason: "a cheaper path keeps every criterion" } }) }], usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: { total: 0.4 } } } })}\n`,
@@ -888,6 +893,7 @@ test("(sd) a session tree past the investigate line gets one audit per 24 h and 
 	const audit = investigate.c.store.getProject(`${SID}:g1`).data.audits.at(-1);
 	assert.deepEqual(audit.triggers, ["session-day"]);
 	assert.equal(audit.tier, null, "a session-day audit spends no ladder tier");
+	assert.deepEqual([audit.kind, audit.step, audit.lane], ["session-day", 1, "ultrabrain"], "the session-day audit reads the auditor definition");
 	assert.equal(investigate.events.filter((e) => e.kind === "session-day").length, 1, "one session-day event per level per 24 h");
 	assert.deepEqual(detectBudget({ budget: investigate.snapshot }).filter((f) => f.kind === "session-day"), [], "investigate raises no finding");
 	assert.deepEqual(investigate.snapshot.treasury.windows, [], "no reading, no window rows");
@@ -948,4 +954,96 @@ test("disabled budget: tick returns the empty result and writes no snapshot", (t
 	c.config.budget.enabled = false;
 	assert.deepEqual(c.office().tick({}), { snapshot: null, messages: [], events: [] });
 	assert.equal(fs.existsSync(c.paths.health.budgetSnapshotFile), false);
+});
+
+// #45: one auditor definition (src/audit/auditor-spec.mjs). The subscription windows each account reads, used percent.
+function windows(c, readings) {
+	fs.mkdirSync(path.dirname(c.paths.subscriptionUsageFile), { recursive: true });
+	const now = c.clock.now();
+	const accounts = Object.fromEntries(Object.entries(readings).map(([account, usedPercent]) => [account, {
+		plan: "max", updatedAt: now, nextAt: now + 10 * MIN,
+		windows: [{ id: `${account.split("-")[0]}:7d`, label: "7d", windowMinutes: 10080, usedPercent, resetsAt: iso(now + 48 * HOUR) }],
+	}]));
+	fs.writeFileSync(c.paths.subscriptionUsageFile, JSON.stringify({ accounts }));
+}
+
+const modelOf = (start) => start.args[start.args.indexOf("--model") + 1];
+const bundleOf = (start) => fs.readFileSync(start.args.find((a) => a.startsWith("@")).slice(1), "utf8");
+
+test("(#45 a) the auditor falls through the audit.lanes chain: ultrabrain's provider logged out, or its account short, gives architect's model", (t) => {
+	const out = setup(t);
+	reviewLoop(out);
+	const loggedOut = createFakeRunner({ outcomes: { "budget-audit": { status: "running" } } });
+	ticks(out.office({ runner: loggedOut, loggedIn: ["chatgpt-subscription"] }), out);
+	assert.equal(loggedOut.starts.length, 1, "the audit runs on the next model instead of waiting");
+	assert.equal(modelOf(loggedOut.starts[0]), "chatgpt-subscription/gpt-6.2-astra:medium");
+	assert.equal(out.store.getProject(`${out.sid}:g1`).data.audits.at(-1).lane, "architect");
+
+	const short = setup(t);
+	reviewLoop(short);
+	windows(short, { "anthropic-subscription/default": 100, "chatgpt-subscription/default": 20 });
+	const runner = createFakeRunner({ outcomes: { "budget-audit": { status: "running" } } });
+	ticks(short.office({ runner, loggedIn: ["anthropic-subscription", "chatgpt-subscription"] }), short);
+	assert.equal(runner.starts.length, 1);
+	assert.equal(modelOf(runner.starts[0]), "chatgpt-subscription/gpt-6.2-astra:medium", "a short Claude account passes the audit to the next model");
+});
+
+test("(#45 b) every usable auditor model past the audit reserve: no audit runs and the owner is called once (D26 owner-call)", (t) => {
+	const c = setup(t);
+	const pid = `${c.sid}:g1`;
+	reviewLoop(c);
+	// 95% and 93% used: nothing is left above the 10% reserve each window keeps for the owner.
+	windows(c, { "anthropic-subscription/default": 95, "chatgpt-subscription/default": 93 });
+	const runner = createFakeRunner({ outcomes: { "budget-audit": { status: "running" } } });
+	const office = c.office({ runner, loggedIn: ["anthropic-subscription", "chatgpt-subscription"] });
+	const outs = [];
+	for (let i = 0; i < 3; i++) {
+		const out = office.tick({ shadow: false });
+		office.delivered(out.messages.map((message) => ({ messageId: message.id, delivered: true })));
+		outs.push(out);
+		c.clock.advance(MIN);
+	}
+	assert.equal(runner.starts.length, 0, "no digest and no audit run");
+	const calls = outs.flatMap((o) => o.messages).filter((m) => m.details.actionKind === "budget-owner-call");
+	assert.equal(calls.length, 1, "one owner call across three ticks");
+	assert.match(calls[0].content, /ask the owner with the question tool/);
+	assert.match(calls[0].content, /audit did not run/);
+	const call = c.store.getProject(pid).data.ownerCall;
+	assert.equal(call.basis, "audit-reserve");
+	assert.deepEqual(call.over.map((o) => o.model), ["anthropic-subscription/claude-fable-5-2:medium", "chatgpt-subscription/gpt-6.2-astra:medium"]);
+	const findings = detectBudget({ budget: outs.at(-1).snapshot }).filter((f) => f.kind === "owner-call");
+	assert.equal(findings.length, 1);
+	assert.equal(findings[0].humanNeeded, true);
+	assert.match(findings[0].detailKo, /감사 예비분/);
+});
+
+test("(#45 c) step 2 adds subagent and PR/CI evidence at high effort with the skeptical stance; step 3 reads the same at xhigh with the opposing stance and the criterion origins", (t) => {
+	const bundles = [];
+	for (const [count, tier] of [[21, 2], [31, 3]]) {
+		const c = setup(t);
+		reviewLoop(c, { count });
+		fs.mkdirSync(path.join(c.cwd, ".omo", "ulw-loop", c.sid), { recursive: true });
+		fs.writeFileSync(path.join(c.cwd, ".omo", "ulw-loop", c.sid, "goals.json"), JSON.stringify({ goals: [{ id: "G1", title: "tokens", status: "active", successCriteria: [
+			{ id: "C001", scenario: "세션별로 토큰사용량을 표시하자 plan approval 은 이 자리에서", status: "pending" },
+			{ id: "C002", scenario: "a plan-reviewer unconditional approval receipt exists", status: "pending" },
+		] }] }));
+		writeTask(c.cwd, { task_id: "t-review", status: "completed", root_session_id: c.sid, parent_session_id: c.sid, child_session_id: "child-r", created_at: iso(T0 - 20 * HOUR), category: "unspecified-low", task_summary: "Re-run the ledger QA after round 30", final_response: "QA green, no new acceptance evidence" }, [E.header("child-r", c.cwd, T0 - 20 * HOUR)]);
+		appendJsonl(c.file, [E.toolResult("checks", T0 - 2 * HOUR, { name: "bash", text: "test\tpass\t1m2s\thttps://github.com/yjacket/omo-health/actions/runs/1\nCodeQL\tpass\t2m\thttps://github.com/yjacket/omo-health/actions/runs/2" })]);
+		const runner = createFakeRunner({ outcomes: { "budget-audit": { status: "running" } } });
+		ticks(c.office({ runner }), c);
+		assert.equal(runner.starts.length, 1);
+		assert.equal(c.store.getProject(`${c.sid}:g1`).data.audits.at(-1).tier, tier);
+		assert.equal(modelOf(runner.starts[0]), `anthropic-subscription/claude-fable-5-2:${tier === 2 ? "high" : "xhigh"}`);
+		bundles.push(bundleOf(runner.starts[0]));
+	}
+	const [two, three] = bundles;
+	for (const bundle of bundles) {
+		for (const part of ["## Subagent tasks", "unspecified-low", "Re-run the ledger QA after round 30", "QA green, no new acceptance evidence", "## Pull request and CI", "https://github.com/yjacket/omo-health/pull/21", "test\tpass\t1m2s"]) {
+			assert.ok(bundle.includes(part), `bundle misses ${part}`);
+		}
+	}
+	assert.ok(two.includes("## Stance (review step 2 of 3)") && two.includes("Stance for this review: skeptical."));
+	assert.ok(three.includes("## Stance (review step 3 of 3)") && three.includes("Stance for this review: opposing."));
+	const origins = (bundle) => [...bundle.matchAll(/"id": "(C00\d)",[\s\S]*?"origin": "(owner|agent)"/g)].map((m) => [m[1], m[2]]);
+	assert.deepEqual(origins(three), [["C001", "owner"], ["C002", "agent"]], "a criterion an owner request quotes is owner-given; the rest are agent-added");
 });
