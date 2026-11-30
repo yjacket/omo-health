@@ -122,6 +122,9 @@ export const KNOWN_EVENTS = {
 		"watcher_error",
 		// senpi 2026.11.29-4 (omo 5.1.88), warn: a pending reload held its slot past the timeout and let it go.
 		"reload_slot_released",
+		// senpi 2026.11.30 (omo 5.1.89), warn: a symlinked models.json / settings.json[c] / keybindings.json points at an
+		// unsafe target, so the watcher refused to follow it; logged once per link (config-reload watcher, senpi#7796).
+		"config_link_refused",
 	]),
 };
 
