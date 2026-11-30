@@ -51,8 +51,7 @@ test("budget defaults match C-config exactly", () => {
 		calibration: { minIntervalPercent: 2, minIntervals: 10, minCoveragePercent: 20, maxGapMs: 2 * H, earlyDropPercent: 5 },
 		audit: {
 			enabled: true,
-			topModels: { claude: "anthropic-subscription/claude-fable-5-2", gpt: "chatgpt-subscription/gpt-6.2-astra" },
-			efforts: ["high", "xhigh", "max"],
+			estimateUsd: 5,
 			digestLane: "quick",
 			ladderMultiples: [1, 2, 3],
 			ownerMultiple: 4,
@@ -83,13 +82,14 @@ test("loadConfig returns the budget tree without warnings", () => {
 	assert.deepEqual(warnings, []);
 });
 
-test("budget.audit.topModels survives a user override", () => {
+test("budget.audit.estimateUsd takes a user override; the retired topModels key is ignored with a warning (#45)", () => {
 	const { paths } = tempPaths();
-	fs.writeFileSync(paths.health.configFile, JSON.stringify({ budget: { audit: { topModels: { claude: "anthropic-subscription/claude-opus-5-5" } } } }));
+	fs.writeFileSync(paths.health.configFile, JSON.stringify({ budget: { audit: { estimateUsd: 8, topModels: { claude: "anthropic-subscription/claude-opus-5-5" } } } }));
 	const { config, warnings } = loadConfig({ env: {}, paths });
-	assert.equal(config.budget.audit.topModels.claude, "anthropic-subscription/claude-opus-5-5");
+	assert.equal(config.budget.audit.estimateUsd, 8);
+	assert.equal(config.budget.audit.topModels, undefined, "the model comes from the audit.lanes chain now");
 	assert.equal(config.budget.audit.perProjectDay, 2, "other audit defaults stay");
-	assert.deepEqual(warnings, []);
+	assert.ok(JSON.stringify(warnings).includes("topModels"), JSON.stringify(warnings));
 });
 
 test("an unknown budget key logs unknown config key ignored and keeps defaults", () => {

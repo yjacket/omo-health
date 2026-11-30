@@ -72,6 +72,8 @@ function makeFixture({ budgetEnabled, rounds = 11, budgetAudit = { result: OPINI
 	// The audit model's provider must be logged in (auth.json KEYS only; the replay office never reads a value).
 	fs.mkdirSync(path.join(dir, "omo", "agent"), { recursive: true });
 	fs.writeFileSync(path.join(dir, "omo", "agent", "auth.json"), JSON.stringify({ "chatgpt-subscription": { mode: "oauth" } }));
+	// The auditor chain the office walks (audit.lanes, src/audit/auditor-spec.mjs).
+	fs.writeFileSync(path.join(dir, "omo", "omo.jsonc"), JSON.stringify({ "[native]": { categories: { ultrabrain: { models: ["chatgpt-subscription/gpt-6.2-astra"] } } } }));
 	const meta = {
 		clockStart: iso(CLOCK_START),
 		clockEnd: iso(CLOCK_START + 10 * MIN),

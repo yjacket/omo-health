@@ -93,6 +93,8 @@ export function normalizeTask(raw, storeDir) {
 		spawnCwd,
 		errorMessage: raw.error_message,
 		hasFinalResponse: typeof raw.final_response === "string" && raw.final_response.length > 0,
+		// The head of the child's final answer, unredacted: the budget ingest redacts it before a step-2 audit shows it (#45).
+		resultHead: typeof raw.final_response === "string" && raw.final_response.length > 0 ? raw.final_response.slice(0, 2000) : undefined,
 		storeDir,
 		// task ids are time-based and can collide across project stores: identify by store + id
 		uid: `${storeDir}|${raw.task_id}`,

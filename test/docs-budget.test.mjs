@@ -16,12 +16,19 @@ function hasKey(obj, dotted) {
 	return true;
 }
 
+// Keys a release removed: older CHANGELOG entries still name them, the README and the defaults must not (#45).
+const RETIRED = ["budget.audit.topModels", "budget.audit.efforts"];
+
 test("every budget.* key named in the README and CHANGELOG exists in DEFAULT_CONFIG", () => {
 	const text = read("README.md") + read("CHANGELOG.md");
 	const keys = [...new Set(text.match(/(?<![-\w/])budget\.[A-Za-z]+(?:\.[A-Za-z*]+)*/g) ?? [])];
 	assert.ok(keys.length > 10, `found ${keys.length} keys`);
-	const missing = keys.filter((key) => !hasKey(DEFAULT_CONFIG, key));
+	const missing = keys.filter((key) => !hasKey(DEFAULT_CONFIG, key) && !RETIRED.includes(key));
 	assert.deepEqual(missing, []);
+	for (const key of RETIRED) {
+		assert.equal(hasKey(DEFAULT_CONFIG, key), false, `${key} is retired`);
+		assert.ok(!read("README.md").includes(key.slice("budget.".length)), `the README still names ${key}`);
+	}
 	assert.ok(SWITCH_KEYS.includes("budget.enabled"));
 	assert.ok(SWITCH_KEYS.includes("budget.audit.enabled"));
 });
