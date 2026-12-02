@@ -114,14 +114,17 @@ export function acquireLock(paths, now = Date.now(), deathOptions) {
 	const record = { pid: process.pid, startedMs: now };
 	for (let attempt = 0; attempt < 2; attempt++) {
 		try {
-			const fd = fs.openSync(paths.health.lockFile, "wx");
-			fs.writeSync(fd, JSON.stringify(record));
-			fs.closeSync(fd);
+			fs.writeFileSync(paths.health.lockFile, JSON.stringify(record), { flag: "wx" });
 			return { ok: true };
 		} catch (error) {
 			if (error.code !== "EEXIST") throw error;
 			const holder = readJsonSafe(paths.health.lockFile);
-			if (holder?.pid && holder.pid !== process.pid) {
+			if (!holder?.pid) {
+				// Exclusive create makes the path visible before the owner record is written.
+				const stat = statSafe(paths.health.lockFile);
+				if (!stat) continue;
+				if (now - stat.mtimeMs < LOCK_STARTUP_GRACE_MS) return { ok: false, holder };
+			} else if (holder.pid !== process.pid) {
 				const live = lockHolderLive(paths, holder, now);
 				const hb = readJsonSafe(paths.health.daemonJson);
 				if (pidAlive(holder.pid) && hb?.pid === holder.pid && now - hb.ts > 3 * 60_000 && isOurDaemon(holder.pid, deathOptions?.exec)) {
@@ -364,6 +367,14 @@ export async function runDaemon({ paths, config: injectedConfig, mode, clock = {
 	for (const [event, handler] of Object.entries(processHandlers)) proc.on(event, handler);
 	log.info("daemon_started", { pid: process.pid, mode: mode ?? config.mode, version: VERSION });
 	let exitReason = "stopped";
+	const stillOwnsLock = () => {
+		if (exitReason === "lock-lost") return false;
+		const holderPid = readJsonSafe(paths.health.lockFile)?.pid;
+		if (holderPid === process.pid) return true;
+		exitReason = "lock-lost";
+		log.warn("daemon_lock_lost", { pid: process.pid, holderPid });
+		return false;
+	};
 	let packageSourceMissingMs;
 	let heartbeat;
 	try {
@@ -376,6 +387,7 @@ export async function runDaemon({ paths, config: injectedConfig, mode, clock = {
 			log.error("config_start_decision_failed", { error: error.message });
 		}
 		while (!stopping) {
+			if (!stillOwnsLock()) break;
 			const started = clock.now();
 			if (statSafe(paths.health.stoppedFile)) {
 				exitReason = "stopped-file";
@@ -406,6 +418,7 @@ export async function runDaemon({ paths, config: injectedConfig, mode, clock = {
 			} catch (error) {
 				log.error("tick_failed", { error: error.message, stack: String(error.stack).slice(0, 800) });
 			}
+			if (!stillOwnsLock()) break;
 			try {
 				if (result) writeLedgers(paths, result, clock.now(), ledgerCache);
 			} catch (error) {
@@ -541,18 +554,26 @@ export async function runDaemon({ paths, config: injectedConfig, mode, clock = {
 		// The real process keeps them until it exits: bin/ lets the event loop drain after this returns, and a late rejection
 		// during cleanup must still be logged, not crash the daemon. An injected proc (tests) must not keep them.
 		if (proc !== process) for (const [event, handler] of Object.entries(processHandlers)) proc.off(event, handler);
-		saveEngineState();
-		try {
-			usageIndex.save();
-		} catch (error) {
-			log.error("usage_save_failed", { error: error.message });
+		if (stillOwnsLock()) {
+			saveEngineState();
+			try {
+				usageIndex.save();
+			} catch (error) {
+				log.error("usage_save_failed", { error: error.message });
+			}
 		}
 		await auditor.close?.();
 		engine.close();
 		closeDb(db);
-		releaseLock(paths);
-		const hb = readJsonSafe(paths.health.daemonJson) ?? {};
-		atomicWriteJson(paths.health.daemonJson, { ...hb, stoppedMs: clock.now(), exitReason });
+		if (stillOwnsLock()) {
+			// Finish publishing shutdown before a new starter can acquire the lock.
+			try {
+				const hb = readJsonSafe(paths.health.daemonJson) ?? {};
+				atomicWriteJson(paths.health.daemonJson, { ...hb, stoppedMs: clock.now(), exitReason });
+			} finally {
+				releaseLock(paths);
+			}
+		}
 		log.info("daemon_exit", { reason: exitReason });
 	}
 	return { exitCode: 0, reason: exitReason };
