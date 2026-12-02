@@ -11,7 +11,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createAuditor, requestAudit } from "../src/auditor.mjs";
-import { runDaemon } from "../src/daemon.mjs";
+import { acquireLock, runDaemon } from "../src/daemon.mjs";
 import { DEFAULT_CONFIG } from "../src/config.mjs";
 import { laneArgs } from "../src/judge/lane.mjs";
 import { resolvePaths } from "../src/paths.mjs";
@@ -41,6 +41,128 @@ function fixture() {
 		table: { all: () => [] }, close() {},
 	});
 	return { paths, clock, fakeEngine, get ticks() { return ticks; } };
+}
+
+test("a starter leaves an incomplete lock alone during startup grace, but can recover it afterward", () => {
+	const { paths, clock } = fixture();
+	const lockFile = paths.health.lockFile;
+	fs.mkdirSync(paths.healthHome, { recursive: true });
+	fs.writeFileSync(lockFile, "", { flag: "wx" });
+	const published = new Date(clock.now());
+	fs.utimesSync(lockFile, published, published);
+
+	assert.equal(acquireLock(paths, clock.now()).ok, false, "the first starter may still be writing");
+	assert.equal(fs.readFileSync(lockFile, "utf8"), "");
+	assert.equal(acquireLock(paths, clock.now() + 60_000).ok, true, "an abandoned empty lock can be recovered");
+	assert.equal(JSON.parse(fs.readFileSync(lockFile, "utf8")).pid, process.pid);
+});
+
+for (const readFailure of ["EBUSY", "incomplete JSON"]) {
+	test(`a daemon keeps running when its lock temporarily returns ${readFailure}`, async (t) => {
+		const { paths, clock } = fixture();
+		const { lockFile, stoppedFile } = paths.health;
+		let ticks = 0;
+		let originalLock;
+		const result = await runDaemon({
+			proc: fakeProc(), paths, config: DEFAULT_CONFIG, clock, uptimeMs: 0,
+			overrides: {
+				env: {},
+				procs: { kind: "fake" },
+				createEngine: () => ({
+					async tick() {
+						if (++ticks === 2) fs.writeFileSync(lockFile, originalLock);
+					},
+					table: { all: () => [] }, close() {},
+				}),
+				sleep: async () => {
+					if (ticks === 2) {
+						fs.writeFileSync(stoppedFile, "");
+						return;
+					}
+					originalLock = fs.readFileSync(lockFile);
+					if (readFailure === "incomplete JSON") fs.writeFileSync(lockFile, '{"pid":');
+					else {
+						const read = fs.readFileSync;
+						let busy = true;
+						t.mock.method(fs, "readFileSync", (file, ...args) => {
+							if (file === lockFile && busy) {
+								busy = false;
+								throw Object.assign(new Error("sharing violation"), { code: "EBUSY" });
+							}
+							return read(file, ...args);
+						});
+					}
+				},
+			},
+		});
+		assert.deepEqual(result, { exitCode: 0, reason: "stopped-file" });
+		assert.equal(ticks, 2);
+		assert.equal(fs.existsSync(lockFile), false);
+	});
+}
+
+for (const takeover of ["between ticks", "during a tick", "before the periodic save", "before the heartbeat"]) {
+	test(`a daemon displaced ${takeover} exits cleanly without modifying the new owner's files`, async () => {
+		const { paths } = fixture();
+		let now = 100_000;
+		const clock = { now: () => now };
+		const pid = process.pid + 1;
+		const lock = { pid, startedMs: clock.now() };
+		const heartbeat = { pid, ts: clock.now() };
+		const state = { owner: pid };
+		const usage = "new owner's usage index\n";
+		const replaceOwner = () => {
+			fs.writeFileSync(paths.health.lockFile, JSON.stringify(lock));
+			fs.writeFileSync(paths.health.daemonJson, JSON.stringify(heartbeat));
+			fs.writeFileSync(paths.health.stateFile, JSON.stringify(state));
+			fs.mkdirSync(path.dirname(paths.health.usageIndexFile), { recursive: true });
+			fs.writeFileSync(paths.health.usageIndexFile, usage);
+		};
+		let ticks = 0;
+		let closed = false;
+		const result = await runDaemon({
+			proc: fakeProc(), paths, config: DEFAULT_CONFIG, clock, uptimeMs: 0,
+			overrides: {
+				env: {},
+				procs: { kind: "fake" },
+				createEngine: () => ({
+					async tick() {
+						ticks++;
+						if (takeover === "during a tick") replaceOwner();
+					},
+					table: { all: () => {
+						if (takeover === "before the heartbeat") replaceOwner();
+						return [];
+					} },
+					snapshotState: () => ({ owner: process.pid }),
+					close() { closed = true; },
+				}),
+				createAuditor: ({ index }) => ({
+					tick() {
+						if (takeover !== "before the periodic save") return;
+						index.markMissing(sub("s1", "C:/dev/proj"));
+						now += 60_000;
+						replaceOwner();
+					},
+					busy: () => false,
+				}),
+				sleep: async () => {
+					// Bound the old behavior without a wall-clock wait.
+					if (takeover !== "between ticks" || ticks > 1) fs.writeFileSync(paths.health.stoppedFile, "");
+					else replaceOwner();
+				},
+			},
+		});
+		assert.deepEqual(result, { exitCode: 0, reason: "lock-lost" });
+		assert.equal(ticks, 1);
+		assert.equal(closed, true);
+		assert.deepEqual(JSON.parse(fs.readFileSync(paths.health.lockFile, "utf8")), lock);
+		assert.deepEqual(JSON.parse(fs.readFileSync(paths.health.stateFile, "utf8")), state);
+		assert.equal(fs.readFileSync(paths.health.usageIndexFile, "utf8"), usage);
+		assert.deepEqual(JSON.parse(fs.readFileSync(paths.health.daemonJson, "utf8")), heartbeat);
+		const records = fs.readFileSync(path.join(paths.health.logsDir, "daemon.log"), "utf8").trim().split("\n").map(JSON.parse);
+		assert.ok(records.some((entry) => entry.event === "daemon_lock_lost" && entry.pid === process.pid && entry.holderPid === pid));
+	});
 }
 
 test("a daemon started from another root than the installed release redirects to boot without taking the lock", async () => {
