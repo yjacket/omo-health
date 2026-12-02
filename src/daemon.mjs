@@ -369,8 +369,14 @@ export async function runDaemon({ paths, config: injectedConfig, mode, clock = {
 	let exitReason = "stopped";
 	const stillOwnsLock = () => {
 		if (exitReason === "lock-lost") return false;
-		const holderPid = readJsonSafe(paths.health.lockFile)?.pid;
-		if (holderPid === process.pid) return true;
+		let holderPid;
+		try {
+			holderPid = JSON.parse(fs.readFileSync(paths.health.lockFile, "utf8").replace(/^\uFEFF/, ""))?.pid;
+			if (!Number.isSafeInteger(holderPid) || holderPid <= 0 || holderPid === process.pid) return true;
+		} catch (error) {
+			// A sharing violation or incomplete record does not prove ownership changed.
+			if (error.code !== "ENOENT") return true;
+		}
 		exitReason = "lock-lost";
 		log.warn("daemon_lock_lost", { pid: process.pid, holderPid });
 		return false;
@@ -506,6 +512,7 @@ export async function runDaemon({ paths, config: injectedConfig, mode, clock = {
 			}
 			dbMaintainer?.tick(clock.now());
 			if (clock.now() - lastStateSaveMs >= 60_000) {
+				if (!stillOwnsLock()) break;
 				lastStateSaveMs = clock.now();
 				saveEngineState();
 				try {
@@ -533,6 +540,7 @@ export async function runDaemon({ paths, config: injectedConfig, mode, clock = {
 				...goalLivenessFields(),
 				...(reloader ? { config: reloader.state() } : {}),
 			};
+			if (!stillOwnsLock()) break;
 			atomicWriteJson(paths.health.daemonJson, heartbeat);
 			if (clock.now() - lastHostSeenMs > config.idleExitMs && !hasPendingParks(paths) && !auditor.busy()) {
 				exitReason = "idle-no-omo-hosts";
