@@ -75,6 +75,12 @@ export const KNOWN_EVENTS = {
 		// held input could not be recorded in the pending-input journal (agent-session external admission / hold paths).
 		"external_message_admitted_emit_failed",
 		"pending_input_hold_refusal_unrecorded",
+		// senpi 2026.12.1-x (omo 5.1.92), warn: a bash kill could not snapshot the process tree and fell back to the process
+		// group (senpi#7864), the RPC entry_appended notice for a written entry failed, or the session lifecycle could not
+		// replay a delivery ticket (agent-session).
+		"bash_tree_kill_snapshot_unavailable",
+		"entry_appended_notification_failed",
+		"lifecycle_delivery_replay_failed",
 	]),
 	"fallback.log": new Set([
 		"cooldown_noted",
