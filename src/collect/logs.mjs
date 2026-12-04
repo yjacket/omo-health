@@ -81,6 +81,9 @@ export const KNOWN_EVENTS = {
 		"bash_tree_kill_snapshot_unavailable",
 		"entry_appended_notification_failed",
 		"lifecycle_delivery_replay_failed",
+		// senpi 2026.12.3 (omo 5.1.96), warn: input queued as a steer or follow-up found the session idle with no turn left
+		// to take it, so the engine started its own turn for it instead of leaving it waiting (agent-session, senpi#8007).
+		"queued_input_on_idle_session",
 	]),
 	"fallback.log": new Set([
 		"cooldown_noted",
