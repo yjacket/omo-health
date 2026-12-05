@@ -84,6 +84,9 @@ export const KNOWN_EVENTS = {
 		// senpi 2026.12.3 (omo 5.1.96), warn: input queued as a steer or follow-up found the session idle with no turn left
 		// to take it, so the engine started its own turn for it instead of leaving it waiting (agent-session, senpi#8007).
 		"queued_input_on_idle_session",
+		// senpi 2026.12.5 (omo 5.1.99), warn: a notice delivery (admitExternalMessage deliverAs "notice", written without a
+		// turn) failed to write its entry into the session (agent-session external admission note, senpi#8055).
+		"external_notice_write_failed",
 	]),
 	"fallback.log": new Set([
 		"cooldown_noted",
