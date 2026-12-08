@@ -147,10 +147,11 @@ export function budgetSummary(kind, body) {
 }
 
 /**
- * Replaces each budget block in assistant Markdown with its one-line summary; `expanded` (Ctrl+O) adds the body as a
- * json fence under it. A block still streaming in shows as `<label> 작성 중`. Anything that is not a block stays as is.
+ * Replaces each budget block in assistant Markdown with its one-line summary. A block still streaming in shows as
+ * `<label> 작성 중`. Anything that is not a block stays as is. There is no expanded view: senpi does not re-run Markdown
+ * transformers on Ctrl+O (an unchanged text keeps its rendered child), so the full JSON stays in the session log only.
  */
-export function foldBudgetBlocks(markdown, { expanded = false, isStreaming = false } = {}) {
+export function foldBudgetBlocks(markdown, { isStreaming = false } = {}) {
 	if (typeof markdown !== "string" || !markdown.includes("<omo-budget")) return markdown;
 	const lines = markdown.split(/\r?\n/);
 	const out = [];
@@ -171,7 +172,6 @@ export function foldBudgetBlocks(markdown, { expanded = false, isStreaming = fal
 			} else {
 				paragraph();
 				out.push(budgetSummary(open.kind, body));
-				if (expanded) out.push("", "```json", body, "```");
 			}
 			open = null;
 			continue;
@@ -722,16 +722,9 @@ export default function omoHealthSensor(pi, options = {}) {
 		globalThis[Symbol.for("omo-health.sensor.active")] = source ?? repoRoot;
 	}
 	// Display-only: the session log and the model keep the block the daemon reads (#54).
-	if (!options.setupOnly) pi.registerMarkdownTransformer?.((markdown, context) => {
-		if (context?.messageType !== "assistant") return markdown;
-		let expanded = false;
-		try {
-			expanded = ctx?.ui?.getToolsExpanded?.() === true;
-		} catch {
-			// a ctx left over from a reload throws; show the folded line
-		}
-		return foldBudgetBlocks(markdown, { expanded, isStreaming: context.isStreaming === true });
-	});
+	if (!options.setupOnly) pi.registerMarkdownTransformer?.((markdown, context) =>
+		context?.messageType === "assistant" ? foldBudgetBlocks(markdown, { isStreaming: context.isStreaming === true }) : markdown,
+	);
 	pi.on("session_start", async (event, nextCtx) => {
 		capture(nextCtx);
 		resetChannelState();

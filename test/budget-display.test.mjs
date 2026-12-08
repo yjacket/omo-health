@@ -33,11 +33,6 @@ test("a change block reads as a raise request; an unreadable body says so", () =
 	assert.equal(foldBudgetBlocks(block("estimate", "{not json")), "예산 견적 (형식 오류)");
 });
 
-test("expanded shows the summary and the whole body as a json fence", () => {
-	const body = JSON.stringify(ESTIMATE);
-	assert.equal(foldBudgetBlocks(REPLY, { expanded: true }), `QA round 2 finished.\n\n예산 견적 p50 $4 · 다음 확인: 회귀 실행 뒤\n\n\`\`\`json\n${body}\n\`\`\``);
-});
-
 test("only what the daemon reads as a block folds: fenced examples and unterminated tags stay as written", () => {
 	const fenced = `Example:\n\`\`\`\n${block("estimate", ESTIMATE)}\n\`\`\``;
 	const unterminated = `Draft\n<omo-budget kind="estimate">\n${JSON.stringify(ESTIMATE)}`;
@@ -56,12 +51,11 @@ test("a block still streaming in shows as in progress, never as partial JSON", (
 	assert.equal(foldBudgetBlocks(partial, { isStreaming: true }), "Done.\n\n예산 견적 작성 중");
 });
 
-test("the sensor folds assistant text on screen only, follows Ctrl+O, and the daemon still reads the original", async () => {
+test("the sensor folds assistant text on screen only and the daemon still reads the original", () => {
 	const transformers = [];
-	const handlers = new Map();
 	const pi = {
 		cwd: "C:\\dev\\proj",
-		on: (event, handler) => handlers.set(event, handler),
+		on() {},
 		registerCommand() {},
 		registerMarkdownTransformer: (fn) => transformers.push(fn),
 	};
@@ -73,11 +67,7 @@ test("the sensor folds assistant text on screen only, follows Ctrl+O, and the da
 	assert.equal(fold(REPLY, context), "QA round 2 finished.\n\n예산 견적 p50 $4 · 다음 확인: 회귀 실행 뒤");
 	assert.equal(fold(REPLY, { ...context, messageType: "user" }), REPLY);
 	assert.equal(fold(REPLY, { ...context, messageType: "assistant-thinking" }), REPLY);
-	let toolsExpanded = true;
-	await handlers.get("tool_execution_start")({}, { ui: { getToolsExpanded: () => toolsExpanded } });
-	assert.match(fold(REPLY, context), /예산 견적 p50 \$4 · 다음 확인: 회귀 실행 뒤\n\n```json\n\{"v":1,/);
-	toolsExpanded = false;
-	assert.equal(fold(REPLY, context), "QA round 2 finished.\n\n예산 견적 p50 $4 · 다음 확인: 회귀 실행 뒤");
+	assert.equal(fold(`Draft\n${block("estimate", ESTIMATE).slice(0, 40)}`, { ...context, isStreaming: true }), "Draft\n\n예산 견적 작성 중");
 	assert.deepEqual(extractBlocks(REPLY), [{ kind: "estimate", body: JSON.stringify(ESTIMATE) }]);
 });
 
