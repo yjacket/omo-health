@@ -441,6 +441,7 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 								opinion: polled.opinion,
 								model: running.model,
 								ladder: running.ladder ?? null,
+								spentUsd: running.spentUsd ?? null,
 							}));
 						} else {
 							// No verdict: the audit ends without an opinion; no decision was waiting for it.

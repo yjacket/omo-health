@@ -240,6 +240,17 @@ test("rule 3: an estimate that does not fit capacity is denied by rule and retur
 	assert.equal(decisions[0].data.approvedUsd, 10, "the implicit allowance stays in force");
 });
 
+test("#51: the estimate verdict is computed on the spend the request stated, not the spend when the answer arrives", () => {
+	const asked = evaluate({ project: project(), goal: ACTIVE_GOAL, spend: 10.26, now: NOW, cfg: CFG });
+	assert.equal(asked.project.data.requestSpentUsd, 10.26);
+	// 01a251cf: the request said $10.26; the answer came 8.5 h later, when the goal had spent $382.65.
+	const answer = (fits) => evaluate({ project: asked.project, goal: ACTIVE_GOAL, spend: 382.65, blocks: [estimateBlock({ p10: 3, p50: 4, p90: 4 })], capacity: capacity({ fits }), now: NOW + 8.5 * HOUR, cfg: CFG });
+	const approved = answer(true);
+	assert.equal(approved.project.data.approvals[0].approvedUsd, 14.26, "$10.26 stated + $4 remaining");
+	const denied = answer(false).actions.find((action) => action.type === "event" && action.kind === "denied");
+	assert.equal(Math.round(denied.data.increaseUsd * 100) / 100, 4.26, "the increase over the $10 allowance, on the same base");
+});
+
 test("rule 7: a pending project with an approved budget still gets its 80 and 100 checkpoints", () => {
 	const pending = approvedProject(100, {
 		status: "pending",
