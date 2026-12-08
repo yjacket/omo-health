@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { sessionRequestsKey } from "../src/budget/ingest.mjs";
 import { createBudgetOffice } from "../src/budget/office.mjs";
 import { detect as detectBudget } from "../src/detect/budget.mjs";
 import { createBudgetStore } from "../src/budget/store.mjs";
@@ -1158,4 +1159,33 @@ test("(#53) the audit bundle quotes the owner's ask from before the goal (the <u
 	assert.ok(!section("Owner's words the brief quotes").includes("Plan: see the plan file"), "only the owner-words paragraph");
 	const origins = [...bundle.matchAll(/"id": "(C00\d)",[\s\S]*?"origin": "(owner|agent)"/g)].map((m) => [m[1], m[2]]);
 	assert.deepEqual(origins, [["C001", "owner"], ["C002", "owner"], ["C003", "agent"]], "the brief's owner words and the pre-goal ask count as owner requests");
+});
+
+test("(#53 review M1) a session without a goal keeps only its first and latest two requests", (t) => {
+	const c = setup(t);
+	writeJsonl(c.file, [E.header(c.sid, c.cwd, T0 - 10 * HOUR), ...Array.from({ length: 10 }, (_, i) => E.user(`request ${i}`, T0 - 9 * HOUR + i * MIN))]);
+	ticks(c.office(), c, 1);
+	assert.deepEqual(c.store.evidence(sessionRequestsKey(c.sid), "request", { first: 10 }).items.map((r) => r.text), ["request 0", "request 1", "request 8", "request 9"]);
+});
+
+test("(#53 review M2) the brief's owner ask is read from a labelled line or heading in the shapes real briefs use, never from a sentence that mentions it", (t) => {
+	const shapes = [
+		["# Brief: pi-edge (planning-only run)\n\nUser request: review moving the recorder to a Pi-class board.\nKeep the uploader.\n\nDurable constraints: planning only.", "review moving the recorder to a Pi-class board.\nKeep the uploader."],
+		["검수 화면을 만든다.\n사용자 요청 원문: \"검수 페이지가 없다면 어떻게 만들지 사용자 입장에서 생각해 보라.\" 이상 상태를 정의하고 계획을 세운다.\n제약: DB에 넣지 않는다.", "\"검수 페이지가 없다면 어떻게 만들지 사용자 입장에서 생각해 보라.\""],
+		["## Owner's words\n\n\"앱일지 웹일지 정하지 않았다\"\n\n## Plan\n\nwake lock first", "\"앱일지 웹일지 정하지 않았다\""],
+		["Report back keeping the owner's words verbatim: quote them.\n\nThis paragraph is the agent's own plan.", null],
+	];
+	for (const [brief, expected] of shapes) {
+		const c = setup(t);
+		reviewLoop(c, { count: 31 });
+		const loop = path.join(c.cwd, ".omo", "ulw-loop", c.sid);
+		fs.mkdirSync(loop, { recursive: true });
+		fs.writeFileSync(path.join(loop, "brief.md"), brief);
+		const runner = createFakeRunner({ outcomes: { "budget-audit": { status: "running" } } });
+		ticks(c.office({ runner }), c);
+		const bundle = bundleOf(runner.starts[0]);
+		const start = bundle.indexOf("## Owner's words the brief quotes");
+		const section = bundle.slice(start, bundle.indexOf("\n## ", start + 3)).split("\n\n").slice(1).join("\n\n").trim();
+		assert.equal(section, expected ?? "not recorded", brief.slice(0, 40));
+	}
 });

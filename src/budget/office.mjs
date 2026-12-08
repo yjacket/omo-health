@@ -31,7 +31,7 @@ import { createIngest, sessionRequestsKey } from "./ingest.mjs";
 import { auditAllowed, indicators, ladder, triggers } from "./metrics.mjs";
 import { evaluate } from "./projects.mjs";
 import { sessionDay, shareDistribution, windowKey, windowThresholds } from "./session-day.mjs";
-import { createBudgetStore, redactDeep } from "./store.mjs";
+import { SESSION_REQUEST_DAYS, createBudgetStore, redactDeep } from "./store.mjs";
 import { capacityCheck, summarize, windowState } from "./treasury.mjs";
 
 const MIN = 60_000;
@@ -558,12 +558,11 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 					recentSteps: recentOf(ing.sessions.get(project.sessionId)?.file).steps,
 				};
 			};
-			// The original ask (#53): the session's requests no goal held, sent before this goal was set (the first and the
-			// latest of them), and the owner's words the ulw-loop brief quotes. Criteria origin reads them too.
-			const originalRequests = () => {
-				const before = store.evidence(sessionRequestsKey(project.sessionId), "request", { first: ORIGINAL_REQUESTS, last: ORIGIN_REQUESTS }).items.filter((r) => r.ms < project.createdMs);
-				return before.length > ORIGINAL_REQUESTS * 2 ? [...before.slice(0, ORIGINAL_REQUESTS), ...before.slice(-ORIGINAL_REQUESTS)] : before;
-			};
+			// The original ask (#53): the session's requests no goal held, sent in the SESSION_REQUEST_DAYS before this goal
+			// was set (ingest keeps the first and the latest few), and the owner's words the ulw-loop brief quotes. Criteria
+			// origin reads them too.
+			const originalRequests = () => store.evidence(sessionRequestsKey(project.sessionId), "request", { first: ORIGINAL_REQUESTS, last: ORIGINAL_REQUESTS }).items
+				.filter((r) => r.ms < project.createdMs && r.ms >= project.createdMs - SESSION_REQUEST_DAYS * DAY);
 			const ownerWords = ing.ownerWords?.get(project.id) ?? null;
 			const bundleOf = (audit, digest) => {
 				const original = originalRequests();
@@ -811,8 +810,9 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 				triggers: crossed,
 				auditDeferred,
 				lastAudit: redactedAudit((p.data.audits ?? []).at(-1) ?? null),
-				// The newest audit that has an opinion: the alignment ledger and D15 read it (#53), even after a later audit failed.
-				lastOpinion: lastOpinionOf(p.data.audits),
+				// The newest audit with an opinion when the last audit has none (it failed or still runs): the alignment ledger and
+				// D15 read lastAudit's opinion, else this one (#53). Never a second copy of lastAudit's opinion.
+				lastOpinion: (p.data.audits ?? []).at(-1)?.opinion ? null : lastOpinionOf(p.data.audits),
 				ownerCall: p.data.ownerCall ?? null,
 				rounds,
 			};

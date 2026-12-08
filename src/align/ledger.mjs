@@ -23,17 +23,19 @@ function activityRecord(activity) {
 
 /**
  * The newest budget audit opinion on a session's goals (the budget snapshot's project rows, src/budget/office.mjs
- * lastOpinion), cut to its alignment part: whether the criteria came from the owner and whether the work is justified (#53).
+ * lastAudit or, when that one has none, lastOpinion), cut to its alignment part: whether the criteria came from the
+ * owner and whether the work is justified (#53).
  */
 export function budgetAuditOf(budget, sessionId) {
 	let best = null;
 	for (const project of budget?.projects ?? []) {
-		const last = project?.lastOpinion;
+		const last = project?.lastAudit?.opinion ? project.lastAudit : project?.lastOpinion;
 		if (project.sessionId !== sessionId || !last?.opinion || (best && !(last.ms > best.ms))) continue;
 		best = { ...last, projectId: project.id };
 	}
 	if (!best) return null;
 	const o = best.opinion;
+	// Redacted again before cutting: this file is written to disk, whatever produced the snapshot.
 	const cut = (value, max) => truncate(redact(String(value ?? "")), max);
 	return {
 		projectId: best.projectId,
@@ -53,9 +55,9 @@ export function budgetAuditOf(budget, sessionId) {
  * One session's alignment ledger (plan todo 24): the original goal, the latest requests,
  * open commitments and the scope checks sent. `previous` carries the todo list across user
  * turns (activity resets on each turn) and the nudge history. `budgetAudit` is the newest budget audit opinion
- * (budgetAuditOf); a tick without a budget snapshot keeps the one recorded before.
+ * (budgetAuditOf): null once the snapshot no longer shows one; undefined (no snapshot this tick) keeps the one before.
  */
-export function buildLedger(session, previous, newNudges = [], budgetAudit = null) {
+export function buildLedger(session, previous, newNudges = [], budgetAudit = undefined) {
 	const anchor = session.anchor;
 	const goal = anchor?.objective
 		? { objective: truncate(anchor.objective, 500), status: anchor.status ?? null, source: anchor.source }
@@ -74,7 +76,7 @@ export function buildLedger(session, previous, newNudges = [], budgetAudit = nul
 			goalActive: Boolean(goal && ACTIVE.has(goal.status)),
 		},
 		nudges,
-		budgetAudit: budgetAudit ?? previous?.budgetAudit ?? null,
+		budgetAudit: budgetAudit === undefined ? previous?.budgetAudit ?? null : budgetAudit,
 		// What the detector judges from: the newest steps, so an operator can see why a note was (not) sent.
 		steps: (session.steps ?? []).slice(-50),
 		activity: activityRecord(session.activity),
@@ -103,7 +105,7 @@ export function writeLedgers(paths, { world, findings = [] } = {}, now, cache = 
 			cache.set(session.id, saved ? JSON.stringify({ ...saved, updatedMs: undefined }) : undefined);
 		}
 		const previousText = cache.get(session.id);
-		const ledger = buildLedger(session, previousText ? JSON.parse(previousText) : undefined, nudgesBySession.get(session.id), budgetAuditOf(world.budget, session.id));
+		const ledger = buildLedger(session, previousText ? JSON.parse(previousText) : undefined, nudgesBySession.get(session.id), world.budget ? budgetAuditOf(world.budget, session.id) : undefined);
 		const text = JSON.stringify({ ...ledger, updatedMs: undefined });
 		if (text === previousText) continue;
 		atomicWriteJson(file, { ...ledger, updatedMs: now });

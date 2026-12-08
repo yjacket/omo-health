@@ -7,6 +7,8 @@ import { accountOf, windowApplies } from "./accounts.mjs";
  */
 
 const DAY_MS = 24 * 3600_000;
+/** Days a session's requests no goal held (the original ask before a goal, #53) are kept. */
+export const SESSION_REQUEST_DAYS = 7;
 
 function transaction(db, fn) {
 	db.exec("BEGIN IMMEDIATE");
@@ -82,6 +84,11 @@ export function createBudgetStore(db) {
 	const evidenceFirstStmt = db.prepare("SELECT ms, data FROM budget_evidence WHERE project_id = ? AND kind = ? ORDER BY ms ASC, id ASC LIMIT ?");
 	const evidenceLastStmt = db.prepare("SELECT ms, data FROM budget_evidence WHERE project_id = ? AND kind = ? ORDER BY ms DESC, id DESC LIMIT ?");
 	const evidenceCountStmt = db.prepare("SELECT COUNT(*) AS n FROM budget_evidence WHERE project_id = ? AND kind = ?");
+	const keepEvidenceStmt = db.prepare(
+		`DELETE FROM budget_evidence WHERE project_id = ?1 AND kind = ?2
+		AND rowid NOT IN (SELECT rowid FROM budget_evidence WHERE project_id = ?1 AND kind = ?2 ORDER BY ms ASC, id ASC LIMIT ?3)
+		AND rowid NOT IN (SELECT rowid FROM budget_evidence WHERE project_id = ?1 AND kind = ?2 ORDER BY ms DESC, id DESC LIMIT ?4)`,
+	);
 
 	return {
 		/** INSERT OR IGNORE every event in one transaction; returns how many rows were actually inserted. */
@@ -274,6 +281,11 @@ export function createBudgetStore(db) {
 			recordEvidenceStmt.run(projectId, id, ms, kind, JSON.stringify(redactDeep(data ?? {})));
 		},
 
+		/** Drop every item of one kind but the oldest `first` and the newest `last` (a session's goal-less requests, #53). */
+		keepEvidence(projectId, kind, { first, last }) {
+			return Number(keepEvidenceStmt.run(projectId, kind, first, last).changes);
+		},
+
 		/** The oldest `first` and newest `last` items of one kind, oldest first, without repeats, and the total count. */
 		evidence(projectId, kind, { first = 0, last = 0 } = {}) {
 			const parse = (row) => ({ ms: row.ms, ...JSON.parse(row.data) });
@@ -317,7 +329,8 @@ export function createBudgetStore(db) {
 		/**
 		 * Retention: usage rows and quota readings expire, and so does the audit evidence of a project closed before the
 		 * cutoff. A live project keeps all of its evidence (its first PR link and request counts feed every audit);
-		 * projects and their rounds/events are kept. A session's requests no goal held (ingest sessionRequestsKey) expire.
+		 * projects and their rounds/events are kept. A session's requests no goal held (ingest sessionRequestsKey) expire after
+		 * SESSION_REQUEST_DAYS.
 		 */
 		prune(now, retentionDays) {
 			const cutoff = now - retentionDays * DAY_MS;
@@ -328,7 +341,7 @@ export function createBudgetStore(db) {
 					"DELETE FROM budget_evidence WHERE project_id IN (SELECT id FROM budget_projects WHERE status = 'closed' AND closed_ms < ?)",
 				).run(cutoff).changes) + Number(db.prepare(
 					"DELETE FROM budget_evidence WHERE ms < ? AND project_id LIKE '%#requests'",
-				).run(cutoff).changes),
+				).run(now - SESSION_REQUEST_DAYS * DAY_MS).changes),
 			};
 		},
 	};

@@ -187,4 +187,7 @@ test("the ledger keeps the newest budget audit opinion on the session's goal, al
 	appendJsonl(s.file, [E.user("계속", now + 1000)]);
 	writeLedgers(s.paths, { world: world(s.tracker, now + 5000) }, now + 5000, s.cache);
 	assert.equal(JSON.parse(fs.readFileSync(s.ledgerFile, "utf8")).budgetAudit.auditId, "a2");
+	// A snapshot that no longer shows an opinion for this session (the goals left it) clears the old one.
+	writeLedgers(s.paths, { world: { ...world(s.tracker, now + 9000), budget: { projects: [budget.projects[2]] } } }, now + 9000, s.cache);
+	assert.equal(JSON.parse(fs.readFileSync(s.ledgerFile, "utf8")).budgetAudit, null);
 });

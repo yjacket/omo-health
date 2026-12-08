@@ -13,7 +13,7 @@ import { createTaskStoreReader, senpiTaskStoreDir } from "../collect/tasks.mjs";
 import { listDirSafe, readJsonSafe, readTextSafe, statSafe } from "../util/fsx.mjs";
 import { redact, truncate } from "../util/text.mjs";
 import { toMs } from "../util/time.mjs";
-import { MAX_OWNER_WORDS_CHARS } from "./audit.mjs";
+import { MAX_OWNER_WORDS_CHARS, ORIGINAL_REQUESTS } from "./audit.mjs";
 import { extractEvents } from "./events.mjs";
 
 const DAY_MS = 24 * 3600_000;
@@ -212,18 +212,42 @@ export function sessionRequestsKey(sessionId) {
 	return `${sessionId}#requests`;
 }
 
-// ulw-loop's brief.md quotes the owner: "Owner's words (binding, verbatim): ..." on one paragraph, or under that heading.
-const OWNER_WORDS = /owner['\u2019]s words\b[^\n:]*:?[ \t]*(?:\r?\n)?/i;
+// How ulw-loop briefs label the owner's ask, at the start of a line: "Owner's words (binding, verbatim): ...",
+// "User request: ...", "사용자 요청 원문: ...", or a heading with that label and the ask below it. A sentence that only
+// mentions the words is not a label.
+const ASK_LABEL = String.raw`(?:owner['\u2019]s words|owner request|user request|사용자 요청(?: 원문)?|사용자 원문)[ \t]*(?:\([^)\n]*\))?`;
+const ASK_LINE = new RegExp(String.raw`^[ \t]*(?:\*\*)?${ASK_LABEL}[ \t]*:(?:\*\*)?[ \t]*(.*)$`, "iu");
+const ASK_HEADING = new RegExp(String.raw`^[ \t]*#{1,6}[ \t]*${ASK_LABEL}[ \t]*:?[ \t]*$`, "iu");
+const HEADING = /^[ \t]*#{1,6}[ \t]/;
+// A label followed by quotes keeps the quotes only: the brief's own prose often goes on after them.
+const QUOTED = /^(?:[ \t]*[|,]?[ \t]*(?:"[^"\n]*"|\u201c[^\u201d\n]*\u201d))+/u;
 
-/** `<cwd>/.omo/ulw-loop/<sid>/brief.md` -> the owner's words paragraph (redacted, capped), or null. */
+/** The owner's ask a brief.md labels (every labelled part, in order), or null. */
+function ownerWordsOf(text) {
+	const lines = String(text ?? "").split(/\r?\n/);
+	const parts = [];
+	for (let i = 0; i < lines.length; i++) {
+		const heading = ASK_HEADING.test(lines[i]);
+		const line = heading ? null : ASK_LINE.exec(lines[i]);
+		if (!heading && !line) continue;
+		// A label line runs to the end of its paragraph; a label heading owns everything up to the next heading.
+		const body = line ? [line[1]] : [];
+		let j = i + 1;
+		for (; j < lines.length && !HEADING.test(lines[j]) && (heading || lines[j].trim()); j++) body.push(lines[j]);
+		i = j - 1;
+		const value = body.join("\n").trim();
+		const quoted = value.match(QUOTED)?.[0].trim();
+		if (value) parts.push(quoted ?? value);
+	}
+	return parts.length ? parts.join("\n\n") : null;
+}
+
+/** `<cwd>/.omo/ulw-loop/<sid>/brief.md` -> the owner's ask it quotes (redacted, capped), or null. */
 function readOwnerWords(cwd, sessionId) {
 	if (!cwd) return null;
-	const text = readTextSafe(path.join(cwd, ".omo", "ulw-loop", sessionId, "brief.md"));
-	const match = typeof text === "string" ? OWNER_WORDS.exec(text) : null;
-	if (!match) return null;
-	const body = text.slice(match.index + match[0].length).split(/\r?\n[ \t]*\r?\n/)[0].trim();
+	const words = ownerWordsOf(readTextSafe(path.join(cwd, ".omo", "ulw-loop", sessionId, "brief.md")) ?? "");
 	// Redact before cutting: a cut can drop the prefix the redaction matches on.
-	return body ? truncate(redact(body), MAX_OWNER_WORDS_CHARS) : null;
+	return words ? truncate(redact(words), MAX_OWNER_WORDS_CHARS) : null;
 }
 
 function listJsonl(dir, recursive) {
@@ -442,9 +466,13 @@ export function createIngest({ paths, store, clock, config, readTaskStores }) {
 					const projectId = projectOf(ms);
 					if (!projectId) {
 						// A request no goal holds (sent before the goal was set, or between goals) is the original ask the next
-						// goal's audit compares its criteria with (#53). Only requests: the rest of the evidence is the goal's work.
+						// goal's audit compares its criteria with (#53). Only requests, and per session only the first and the latest
+						// few (the audit quotes no more); the store drops them after SESSION_REQUEST_DAYS.
 						out.evidence.forEach((ev, index) => {
-							if (ev.kind === "request") store.recordEvidence(sessionRequestsKey(item.sessionId), { id: `${entry.id ?? lineOffset}:${index}`, ms, kind: ev.kind, data: ev.data });
+							if (ev.kind !== "request") return;
+							const key = sessionRequestsKey(item.sessionId);
+							store.recordEvidence(key, { id: `${entry.id ?? lineOffset}:${index}`, ms, kind: ev.kind, data: ev.data });
+							store.keepEvidence(key, ev.kind, { first: ORIGINAL_REQUESTS, last: ORIGINAL_REQUESTS });
 						});
 						continue;
 					}
