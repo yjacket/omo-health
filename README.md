@@ -348,6 +348,8 @@ omo -p --no-session -ne -ns -nc --no-tools --model <모델> --session-id <id> "<
 </omo-budget>
 ```
 
+화면(TUI)에서는 블록이 `예산 견적 p50 $4 · 다음 확인: 회귀 실행 뒤`처럼 한 줄로 접힙니다(증액은 `예산 증액 요청`). 표시만 바뀝니다. 세션 기록과 모델이 보는 답장에는 블록이 그대로 남고, 데몬은 그것을 읽습니다. JSON 전체는 세션 기록에서 봅니다(omo가 Ctrl+O 펼침에 맞춰 답장 표시를 다시 변환하지 않습니다).
+
 승인된 예산을 늘릴 때는 `kind="change"` 블록에 같은 필드와 `reason`, `justification`, `alternatives`, `progress`를 더합니다. `progress`는 마지막 승인 뒤 끝낸 확인 가능한 결과 1-5개이고, 큰 증액은 이것이 없으면 거절됩니다. `workClass`는 implementation, debugging, research, verification, documentation, mixed 중 하나, `reason`은 estimate-error, new-evidence, external-blocker, owner-scope-change, model-mix-change 중 하나입니다. 본문이 8192자를 넘거나 펜스 안에 있으면 블록이 아닙니다. 잘못된 블록에는 정정 알림이 프로젝트당 한 번 갑니다. 승인된 예산의 `budget.checkpointPercent`(80%)와 100%에서 체크포인트 알림이 리비전마다 한 번 갑니다. 서브에이전트 세션에는 아무것도 보내지 않습니다.
 
 ### D26 예산
