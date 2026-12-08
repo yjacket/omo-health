@@ -1,3 +1,4 @@
+import { budgetAuditOf } from "../align/ledger.mjs";
 import { activeRun, openTodoText, REVIEW, REVIEW_AGENTS, reviewsSinceProgress, stepSignal } from "../align/steps.mjs";
 import { sha1, truncate } from "../util/text.mjs";
 import { makeFinding } from "./finding.mjs";
@@ -221,6 +222,8 @@ export function detect(world, memory = {}) {
 						steps: (session.steps ?? []).slice(-30).map(({ ms, kind, tool, text }) => ({ ms, kind, tool, text })),
 						openTodo: openTodoText(session.steps ?? []),
 						requests: humanRequests(session, humanInputs),
+						// The budget auditor's newest opinion on this goal (criteria origin, scope), as the alignment ledger keeps it (#53).
+						budgetAudit: budgetAuditOf(world.budget, target),
 					},
 					remedy: { kind: "scope-check" },
 				},

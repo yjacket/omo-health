@@ -317,7 +317,7 @@ export function createBudgetStore(db) {
 		/**
 		 * Retention: usage rows and quota readings expire, and so does the audit evidence of a project closed before the
 		 * cutoff. A live project keeps all of its evidence (its first PR link and request counts feed every audit);
-		 * projects and their rounds/events are kept.
+		 * projects and their rounds/events are kept. A session's requests no goal held (ingest sessionRequestsKey) expire.
 		 */
 		prune(now, retentionDays) {
 			const cutoff = now - retentionDays * DAY_MS;
@@ -326,6 +326,8 @@ export function createBudgetStore(db) {
 				quotaSamples: Number(db.prepare("DELETE FROM quota_samples WHERE updated_ms < ?").run(cutoff).changes),
 				evidence: Number(db.prepare(
 					"DELETE FROM budget_evidence WHERE project_id IN (SELECT id FROM budget_projects WHERE status = 'closed' AND closed_ms < ?)",
+				).run(cutoff).changes) + Number(db.prepare(
+					"DELETE FROM budget_evidence WHERE ms < ? AND project_id LIKE '%#requests'",
 				).run(cutoff).changes),
 			};
 		},

@@ -1128,3 +1128,34 @@ test("(#45 c) step 2 adds subagent and PR/CI evidence at high effort with the sk
 	const origins = (bundle) => [...bundle.matchAll(/"id": "(C00\d)",[\s\S]*?"origin": "(owner|agent)"/g)].map((m) => [m[1], m[2]]);
 	assert.deepEqual(origins(three), [["C001", "owner"], ["C002", "agent"]], "a criterion an owner request quotes is owner-given; the rest are agent-added");
 });
+
+test("(#53) the audit bundle quotes the owner's ask from before the goal (the <user-request>, not the skill text) and the brief's owner words; criteria they quote are owner-given", (t) => {
+	const c = setup(t);
+	reviewLoop(c, { count: 31 });
+	// The owner asked 3 h before the agent set the goal, through a skill invocation (senpi puts the skill text first).
+	const skill = `The user explicitly invoked the "ulw-plan" skill.\n<skill-instruction name="ulw-plan">\n${"Plan the work in waves before any edit. ".repeat(150)}\n</skill-instruction>`;
+	const ask = "폰은 갤럭시이고 대화 중에 꺼지면 안 된다. 안드로이드 앱도 검토 대상이다.";
+	const [header, ...rest] = fs.readFileSync(c.file, "utf8").trimEnd().split("\n");
+	const early = JSON.stringify(E.user(`${skill}\n\n<user-request>\n${ask}\n</user-request>`, T0 - 33 * HOUR));
+	fs.writeFileSync(c.file, `${[header, early, ...rest].join("\n")}\n`);
+	const loop = path.join(c.cwd, ".omo", "ulw-loop", c.sid);
+	fs.mkdirSync(loop, { recursive: true });
+	fs.writeFileSync(path.join(loop, "brief.md"), "Goal: phone voice loop.\n\nOwner's words (binding, verbatim): \"앱일지 웹일지 정하지 않았다 그 내용대로 타협없이 구현하여야 한다\"\n\nPlan: see the plan file.\n");
+	fs.writeFileSync(path.join(loop, "goals.json"), JSON.stringify({ goals: [{ id: "G1", title: "voice", status: "active", successCriteria: [
+		{ id: "C001", scenario: "앱일지 웹일지 정하지 않았다 그 내용대로 타협없이", status: "pending" },
+		{ id: "C002", scenario: "폰은 갤럭시이고 대화 중에 꺼지면 안 된다", status: "pending" },
+		{ id: "C003", scenario: "the screen stays on while the page is in front", status: "pending" },
+	] }] }));
+	const runner = createFakeRunner({ outcomes: { "budget-audit": { status: "running" } } });
+	ticks(c.office({ runner }), c);
+	assert.equal(runner.starts.length, 1);
+	const bundle = bundleOf(runner.starts[0]);
+	const section = (title) => bundle.slice(bundle.indexOf(`## ${title}`), bundle.indexOf("\n## ", bundle.indexOf(`## ${title}`) + 3));
+	const original = section("Original ask");
+	assert.ok(original.includes(ask) && original.includes(new Date(T0 - 33 * HOUR).toISOString()), "the pre-goal request is quoted with its time");
+	assert.ok(!bundle.includes("Plan the work in waves"), "the skill text is not quoted as the owner's");
+	assert.ok(section("Owner's words the brief quotes").includes("앱일지 웹일지 정하지 않았다"));
+	assert.ok(!section("Owner's words the brief quotes").includes("Plan: see the plan file"), "only the owner-words paragraph");
+	const origins = [...bundle.matchAll(/"id": "(C00\d)",[\s\S]*?"origin": "(owner|agent)"/g)].map((m) => [m[1], m[2]]);
+	assert.deepEqual(origins, [["C001", "owner"], ["C002", "owner"], ["C003", "agent"]], "the brief's owner words and the pre-goal ask count as owner requests");
+});

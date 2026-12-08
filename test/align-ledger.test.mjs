@@ -140,3 +140,51 @@ test("the ledger file keeps the newest 50 steps the detector judges from", () =>
 	assert.equal(ledger.steps[0].text, "step 10");
 	assert.deepEqual(buildLedger({ id: "x", userTurns: [] }).steps, []);
 });
+
+// A skill invocation as senpi writes it: the skill text first (20 000+ characters in practice), the owner's words last (#53).
+const SKILL_TEXT = `The user explicitly invoked the "ulw-plan" skill. Follow the instructions in <skill-instruction> as binding for this request.\n\n<skill-instruction name="ulw-plan">\n${"Plan the work in waves before any edit. ".repeat(80)}\n</skill-instruction>`;
+const OWNER_ASK = "폰은 갤럭시이고 대화 중에 꺼지면 안 된다. 앱일지 웹일지 아직 정하지 않았다.";
+
+test("a skill invocation's first request is the owner's <user-request>, not the skill text (#53)", () => {
+	const dir = tmpDir("omoh-ledger-skill-");
+	const paths = resolvePaths({ OMO_HEALTH_HOME: path.join(dir, "health"), OMO_HEALTH_OMO_HOME: path.join(dir, "omo"), USERPROFILE: dir, APPDATA: path.join(dir, "appdata") });
+	const file = path.join(dir, "omo", "agent", "sessions", "p", `2026-09-23T15-30-00-000Z_${SID}.jsonl`);
+	writeJsonl(file, [E.header(SID, "C:/dev/proj", T0), E.user(`${SKILL_TEXT}\n\n<user-request>\n${OWNER_ASK}\n</user-request>`, T0 + 1000)]);
+	assert.ok(SKILL_TEXT.length > 1000, "the skill text alone fills the 1000-character first request");
+	const now = T0 + 10_000;
+	writeLedgers(paths, { world: world(new SessionTracker({ file, tailBytes: null }), now) }, now, new Map());
+	const ledger = JSON.parse(fs.readFileSync(path.join(paths.health.alignmentDir, `${SID}.json`), "utf8"));
+	assert.equal(ledger.firstRequest, OWNER_ASK);
+	assert.equal(ledger.requests[0].text, OWNER_ASK);
+	// A tracker started from a tail read takes the first request from the file head: the same owner words.
+	const tail = new SessionTracker({ file, tailBytes: 64 });
+	assert.equal(tail.state.firstUserText, OWNER_ASK);
+});
+
+test("the ledger keeps the newest budget audit opinion on the session's goal, also through a tick without a snapshot (#53)", () => {
+	const s = setup();
+	const opinion = (assessment, advice) => ({
+		v: 2, assessment, confidence: 0.7, criteriaStatus: "unmet",
+		situation: "The plan narrowed the owner's always-on requirement to a wake lock.",
+		criteria: [{ criterion: "screen stays on while the page is in front", origin: "agent", status: "met", judgment: "Narrower than the owner's 'must not turn off mid-conversation' (R12); no owner decision recorded." }],
+		decides: [{ who: "owner", what: "Whether an Android app is in scope (R42 undecided)." }],
+		findings: [], counterevidence: "", advice, allocationOpinion: { assessment: "not-applicable", reason: "n/a" },
+	});
+	const budget = { projects: [
+		{ id: `${SID}:g1`, sessionId: SID, lastOpinion: { auditId: "a1", ms: T0 + 20_000, model: "m", opinion: opinion("justified", "older opinion that a later one replaces in the ledger") } },
+		{ id: `${SID}:g2`, sessionId: SID, lastOpinion: { auditId: "a2", ms: T0 + 40_000, model: "m", opinion: opinion("waste-likely", "Ask the owner before dropping the Android app; sk-ant-api03-SECRETSECRETSECRET was pasted here.") } },
+		{ id: "other:g1", sessionId: "other", lastOpinion: { auditId: "a3", ms: T0 + 50_000, model: "m", opinion: opinion("justified", "another session's opinion never reaches this ledger") } },
+	] };
+	const now = T0 + 70_000;
+	writeLedgers(s.paths, { world: { ...world(s.tracker, now), budget } }, now, s.cache);
+	const ledger = JSON.parse(fs.readFileSync(s.ledgerFile, "utf8"));
+	assert.equal(ledger.budgetAudit.auditId, "a2");
+	assert.equal(ledger.budgetAudit.assessment, "waste-likely");
+	assert.deepEqual(ledger.budgetAudit.criteria.map((c) => [c.origin, c.status]), [["agent", "met"]]);
+	assert.equal(ledger.budgetAudit.decides[0].who, "owner");
+	assert.ok(!ledger.budgetAudit.advice.includes("SECRETSECRET"), "the opinion is redacted");
+	// The budget office off (no snapshot) leaves the recorded opinion in place.
+	appendJsonl(s.file, [E.user("계속", now + 1000)]);
+	writeLedgers(s.paths, { world: world(s.tracker, now + 5000) }, now + 5000, s.cache);
+	assert.equal(JSON.parse(fs.readFileSync(s.ledgerFile, "utf8")).budgetAudit.auditId, "a2");
+});

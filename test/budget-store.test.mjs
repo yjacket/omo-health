@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { sessionRequestsKey } from "../src/budget/ingest.mjs";
 import { createBudgetStore } from "../src/budget/store.mjs";
 import { closeDb, openDb, SCHEMA_VERSION } from "../src/db/db.mjs";
 import { resolvePaths } from "../src/paths.mjs";
@@ -276,4 +277,13 @@ test("prune drops the audit evidence of a project closed before the cutoff; a li
 		assert.equal(store.evidence(id, "request").total, 1, id);
 	}
 	assert.equal(store.getProject("old").status, "closed", "the project row itself is kept");
+});
+
+test("prune expires a session's requests no goal held (the original ask, #53) by their own age", (t) => {
+	const { store } = setup(t);
+	const key = sessionRequestsKey("s1");
+	store.recordEvidence(key, { id: "old", ms: T - 100 * DAY, kind: "request", data: { text: "an ask from months ago" } });
+	store.recordEvidence(key, { id: "new", ms: T - DAY, kind: "request", data: { text: "폰은 갤럭시이고 대화 중에 꺼지면 안 된다" } });
+	assert.deepEqual(store.prune(T, 90), { usageEvents: 0, quotaSamples: 0, evidence: 1 });
+	assert.deepEqual(store.evidence(key, "request", { first: 5 }).items.map((r) => r.text), ["폰은 갤럭시이고 대화 중에 꺼지면 안 된다"]);
 });

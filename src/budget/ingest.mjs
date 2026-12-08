@@ -11,8 +11,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { createTaskStoreReader, senpiTaskStoreDir } from "../collect/tasks.mjs";
 import { listDirSafe, readJsonSafe, readTextSafe, statSafe } from "../util/fsx.mjs";
-import { redact } from "../util/text.mjs";
+import { redact, truncate } from "../util/text.mjs";
 import { toMs } from "../util/time.mjs";
+import { MAX_OWNER_WORDS_CHARS } from "./audit.mjs";
 import { extractEvents } from "./events.mjs";
 
 const DAY_MS = 24 * 3600_000;
@@ -206,6 +207,25 @@ function readCriteria(cwd, sessionId) {
 	return { total: goals.length, evidenced, allEvidencedMs: evidenced === goals.length ? maxUpdated : null, items };
 }
 
+/** Evidence key of a session's requests that no goal holds: the owner's ask before the goal was set (#53). */
+export function sessionRequestsKey(sessionId) {
+	return `${sessionId}#requests`;
+}
+
+// ulw-loop's brief.md quotes the owner: "Owner's words (binding, verbatim): ..." on one paragraph, or under that heading.
+const OWNER_WORDS = /owner['\u2019]s words\b[^\n:]*:?[ \t]*(?:\r?\n)?/i;
+
+/** `<cwd>/.omo/ulw-loop/<sid>/brief.md` -> the owner's words paragraph (redacted, capped), or null. */
+function readOwnerWords(cwd, sessionId) {
+	if (!cwd) return null;
+	const text = readTextSafe(path.join(cwd, ".omo", "ulw-loop", sessionId, "brief.md"));
+	const match = typeof text === "string" ? OWNER_WORDS.exec(text) : null;
+	if (!match) return null;
+	const body = text.slice(match.index + match[0].length).split(/\r?\n[ \t]*\r?\n/)[0].trim();
+	// Redact before cutting: a cut can drop the prefix the redaction matches on.
+	return body ? truncate(redact(body), MAX_OWNER_WORDS_CHARS) : null;
+}
+
 function listJsonl(dir, recursive) {
 	const out = [];
 	for (const entry of listDirSafe(dir, { withFileTypes: true })) {
@@ -350,7 +370,7 @@ export function createIngest({ paths, store, clock, config, readTaskStores }) {
 			work.sort((a, b) => a.stat.mtimeMs - b.stat.mtimeMs || (a.file < b.file ? -1 : 1));
 
 			for (const list of tasksByProject.values()) list.sort((a, b) => a.createdMs - b.createdMs);
-			const result = { files: 0, bytes: 0, inserted: 0, progress, goals, sessions, rounds: [], blocks: [], criteria: new Map(), tasks: tasksByProject };
+			const result = { files: 0, bytes: 0, inserted: 0, progress, goals, sessions, rounds: [], blocks: [], criteria: new Map(), ownerWords: new Map(), tasks: tasksByProject };
 			for (const item of work) {
 				if (budgetBytes <= 0) break;
 				const length = Math.min(item.stat.size - item.offset, budgetBytes);
@@ -420,7 +440,14 @@ export function createIngest({ paths, store, clock, config, readTaskStores }) {
 					const ms = out.usage?.ms ?? toMs(entry.timestamp) ?? null;
 					if (!Number.isFinite(ms)) continue;
 					const projectId = projectOf(ms);
-					if (!projectId) continue;
+					if (!projectId) {
+						// A request no goal holds (sent before the goal was set, or between goals) is the original ask the next
+						// goal's audit compares its criteria with (#53). Only requests: the rest of the evidence is the goal's work.
+						out.evidence.forEach((ev, index) => {
+							if (ev.kind === "request") store.recordEvidence(sessionRequestsKey(item.sessionId), { id: `${entry.id ?? lineOffset}:${index}`, ms, kind: ev.kind, data: ev.data });
+						});
+						continue;
+					}
 					for (const round of out.rounds) {
 						store.recordRound(projectId, round, ms);
 						result.rounds.push({ projectId, round, ms });
@@ -440,7 +467,9 @@ export function createIngest({ paths, store, clock, config, readTaskStores }) {
 			for (const [sid, info] of sessions) {
 				const list = goals.get(sid) ?? [];
 				const current = projectOfGoals(sid, list.filter((g) => g.completedMs === null), now, graceMs);
-				if (current) result.criteria.set(current, readCriteria(info.cwd, sid));
+				if (!current) continue;
+				result.criteria.set(current, readCriteria(info.cwd, sid));
+				result.ownerWords.set(current, readOwnerWords(info.cwd, sid));
 			}
 			return result;
 		},

@@ -13,11 +13,15 @@ export const MAX_RECENT_STEP_CHARS = 300;
 /** Owner requests in the bundle: the first ones (what was asked) and the latest ones (what is asked now). */
 export const FIRST_USER_REQUESTS = 2;
 export const MAX_USER_REQUESTS = 3;
+/** Owner requests sent before the goal was set (the original ask, #53): the first and the latest of them. */
+export const ORIGINAL_REQUESTS = 2;
 /** Reviewer verdicts (newest) and omo-health notes (newest) in the bundle, and characters kept of each. */
 export const MAX_REVIEW_VERDICTS = 30;
 export const MAX_REVIEW_VERDICT_CHARS = 600;
 export const MAX_HEALTH_NOTES = 6;
 export const MAX_GOAL_CHARS = 6000;
+/** Characters of the brief's owner words (ulw-loop brief.md) a bundle quotes; src/budget/ingest.mjs cuts them. */
+export const MAX_OWNER_WORDS_CHARS = 3000;
 /** Characters of the quick model's digest the auditor reads. */
 export const MAX_DIGEST_CHARS = 12000;
 /** Subagent tasks (newest) and PR/CI observations (newest) a step-2 or step-3 bundle lists. */
@@ -38,7 +42,7 @@ export const DIGEST_INSTRUCTION = [
 /** The question every audit answers. */
 export const AUDIT_QUESTION = [
 	"Judge two things for the owner and the working agent.",
-	"(1) Alignment: for each acceptance criterion, did it come from an owner request (quote it) or did the agent add it? Are the reviewer findings that still block completion requirement-level for what the owner asked, or hardening, edge cases and notation?",
+	"(1) Alignment: for each acceptance criterion, did it come from an owner request (quote it) or did the agent add it? Did the goal or the criteria narrow or drop a requirement of the original ask (the requests before the goal, the brief's owner words) without an owner decision? Are the reviewer findings that still block completion requirement-level for what the owner asked, or hardening, edge cases and notation?",
 	"(2) Feasibility under constraints: given the remaining allowance, the time and the remaining work, can the goal as defined finish? Should a criterion be narrowed or dropped?",
 	"Who may relax it: an agent-added criterion may be dropped by the agent, which then reports it to the owner; an owner-given criterion goes to the owner.",
 	"Weigh what was already delivered (an open PR, passed criteria) against spend after it.",
@@ -271,12 +275,15 @@ function prLines({ delivered, prs = [], prChecks = [] }) {
 	].join("\n\n");
 }
 
-export function buildBundle({ step = auditorStep(1), project, goal, criteria, rounds = [], recentSteps = [], userRequests = [], ownerRequests = userRequests, reviews = null, healthNotes = [], earlierAudits = [], delivered = null, children = [], prs = [], prChecks = [], digest = null, ladder = null, indicators, triggers, ref, treasury } = {}) {
+export function buildBundle({ step = auditorStep(1), project, goal, criteria, rounds = [], recentSteps = [], userRequests = [], originalRequests = [], ownerWords = null, ownerRequests = userRequests, reviews = null, healthNotes = [], earlierAudits = [], delivered = null, children = [], prs = [], prChecks = [], digest = null, ladder = null, indicators, triggers, ref, treasury } = {}) {
 	const scope = new Set(step.scope);
-	const requests = (Array.isArray(userRequests) ? userRequests : []).map((request) => {
+	const quote = (list) => (Array.isArray(list) ? list : []).map((request) => {
 		const at = isObject(request) && isFiniteNumber(request.ms) ? ` (${new Date(request.ms).toISOString()})` : "";
 		return `### Request${at}\n\n${redact(String(isObject(request) ? request.text ?? "" : request))}`;
 	});
+	const requests = quote(userRequests);
+	const original = quote(originalRequests);
+	const brief = typeof ownerWords === "string" && ownerWords.trim() ? redact(ownerWords.trim()) : null;
 	const goalView = isObject(goal) && typeof goal.objective === "string" ? { ...goal, objective: truncate(goal.objective, MAX_GOAL_CHARS) } : goal;
 	const roundRows = (Array.isArray(rounds) ? rounds : []).map((row) => {
 		const round = isObject(row) ? row.round : undefined;
@@ -288,6 +295,8 @@ export function buildBundle({ step = auditorStep(1), project, goal, criteria, ro
 	const lines = ["# Budget audit bundle", "", "## Question", "", AUDIT_QUESTION];
 	section(lines, `Stance (review step ${step.step} of 3)`, step.prompt);
 	section(lines, "Project", jsonBlock(project));
+	section(lines, "Original ask: owner requests before the goal was set (verbatim)", original.length > 0 ? original.join("\n\n") : "not recorded");
+	section(lines, "Owner's words the brief quotes (verbatim)", brief ?? "not recorded");
 	section(lines, "Owner requests (first and latest, verbatim)", requests.length > 0 ? requests.join("\n\n") : "not recorded");
 	section(lines, "Goal (as the agent registered it)", jsonBlock(goalView));
 	if (scope.has(EVIDENCE.CRITERIA)) {

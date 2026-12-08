@@ -22,12 +22,12 @@ import { redact, truncate } from "../util/text.mjs";
 import { AUDIT_KINDS, auditorChain, auditorStep, chooseAuditor, estimateAuditUsd, reserveCheck } from "../audit/auditor-spec.mjs";
 import { laneModels, providerOfModel } from "../judge/lane.mjs";
 import { accountOf } from "./accounts.mjs";
-import { FIRST_USER_REQUESTS, MAX_CHILD_TASKS, MAX_HEALTH_NOTES, MAX_PR_CHECKS, MAX_REVIEW_VERDICTS, MAX_USER_REQUESTS, buildBundle, buildDigestInput } from "./audit.mjs";
+import { FIRST_USER_REQUESTS, MAX_CHILD_TASKS, MAX_HEALTH_NOTES, MAX_PR_CHECKS, MAX_REVIEW_VERDICTS, MAX_USER_REQUESTS, ORIGINAL_REQUESTS, buildBundle, buildDigestInput } from "./audit.mjs";
 import { pollAudit, pollDigest, startAudit, startDigest } from "./audit-job.mjs";
 import { calibrate, epochs, externalPercent } from "./calibration.mjs";
 import { readCommands } from "./commands.mjs";
 import { referenceClass } from "./estimates.mjs";
-import { createIngest } from "./ingest.mjs";
+import { createIngest, sessionRequestsKey } from "./ingest.mjs";
 import { auditAllowed, indicators, ladder, triggers } from "./metrics.mjs";
 import { evaluate } from "./projects.mjs";
 import { sessionDay, shareDistribution, windowKey, windowThresholds } from "./session-day.mjs";
@@ -112,6 +112,11 @@ function goalEnded(project) {
 /** An audit opinion copied from an in-memory poll has not passed through the store yet: redact every string in it. */
 function redactedAudit(audit) {
 	return audit?.opinion ? { ...audit, opinion: redactDeep(audit.opinion) } : audit;
+}
+
+function lastOpinionOf(audits) {
+	const audit = redactedAudit((audits ?? []).findLast((a) => a.opinion) ?? null);
+	return audit ? { auditId: audit.auditId, ms: audit.ms, model: audit.model ?? null, opinion: audit.opinion } : null;
 }
 
 /**
@@ -553,27 +558,39 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 					recentSteps: recentOf(ing.sessions.get(project.sessionId)?.file).steps,
 				};
 			};
-			const bundleOf = (audit, digest) => buildBundle({
-				step: auditorStep(audit.step ?? audit.tier ?? 1),
-				ownerRequests: store.evidence(project.id, "request", { first: ORIGIN_REQUESTS, last: ORIGIN_REQUESTS }).items,
-				children: (ing.tasks?.get(project.id) ?? []).slice(-MAX_CHILD_TASKS),
-				prs: store.evidence(project.id, "pr", { last: MAX_PR_CHECKS }).items,
-				prChecks: store.evidence(project.id, "pr-check", { last: MAX_PR_CHECKS }).items,
-				project: { id: project.id, auditId: audit.auditId, sessionId: project.sessionId, status: next.status, revision: next.revision, approvedUsd: approvedOf(next), pending: next.data.pending, estimates: next.data.estimates },
-				goal: info?.goal ?? null,
-				criteria,
-				rounds: rounds.map((r, i) => ({ round: r.round, firstMs: r.firstMs, costUsd: store.spend({ projectId: project.id, sinceMs: r.firstMs, untilMs: rounds[i + 1]?.firstMs }).costUsd })),
-				userRequests: store.evidence(project.id, "request", { first: FIRST_USER_REQUESTS, last: MAX_USER_REQUESTS }).items,
-				...raw(),
-				digest,
-				ladder: audit.ladder,
-				earlierAudits: audits.filter((a) => a.opinion).map((a) => ({ ms: a.ms, model: a.model, tier: a.tier ?? null, assessment: a.opinion.assessment, situation: a.opinion.situation ?? null, advice: truncate(String(a.opinion.advice ?? ""), 600) })),
-				delivered: delivery.deliveredMs === null ? null : { prUrl: delivery.deliveredUrl, firstSeen: new Date(delivery.deliveredMs).toISOString(), spentAfterUsd: ind.afterDeliveryUsd },
-				indicators: ind,
-				triggers: trig,
-				ref,
-				treasury,
-			});
+			// The original ask (#53): the session's requests no goal held, sent before this goal was set (the first and the
+			// latest of them), and the owner's words the ulw-loop brief quotes. Criteria origin reads them too.
+			const originalRequests = () => {
+				const before = store.evidence(sessionRequestsKey(project.sessionId), "request", { first: ORIGINAL_REQUESTS, last: ORIGIN_REQUESTS }).items.filter((r) => r.ms < project.createdMs);
+				return before.length > ORIGINAL_REQUESTS * 2 ? [...before.slice(0, ORIGINAL_REQUESTS), ...before.slice(-ORIGINAL_REQUESTS)] : before;
+			};
+			const ownerWords = ing.ownerWords?.get(project.id) ?? null;
+			const bundleOf = (audit, digest) => {
+				const original = originalRequests();
+				return buildBundle({
+					step: auditorStep(audit.step ?? audit.tier ?? 1),
+					originalRequests: original,
+					ownerWords,
+					ownerRequests: [...original, ...(ownerWords ? [{ text: ownerWords }] : []), ...store.evidence(project.id, "request", { first: ORIGIN_REQUESTS, last: ORIGIN_REQUESTS }).items],
+					children: (ing.tasks?.get(project.id) ?? []).slice(-MAX_CHILD_TASKS),
+					prs: store.evidence(project.id, "pr", { last: MAX_PR_CHECKS }).items,
+					prChecks: store.evidence(project.id, "pr-check", { last: MAX_PR_CHECKS }).items,
+					project: { id: project.id, auditId: audit.auditId, sessionId: project.sessionId, status: next.status, revision: next.revision, approvedUsd: approvedOf(next), pending: next.data.pending, estimates: next.data.estimates },
+					goal: info?.goal ?? null,
+					criteria,
+					rounds: rounds.map((r, i) => ({ round: r.round, firstMs: r.firstMs, costUsd: store.spend({ projectId: project.id, sinceMs: r.firstMs, untilMs: rounds[i + 1]?.firstMs }).costUsd })),
+					userRequests: store.evidence(project.id, "request", { first: FIRST_USER_REQUESTS, last: MAX_USER_REQUESTS }).items,
+					...raw(),
+					digest,
+					ladder: audit.ladder,
+					earlierAudits: audits.filter((a) => a.opinion).map((a) => ({ ms: a.ms, model: a.model, tier: a.tier ?? null, assessment: a.opinion.assessment, situation: a.opinion.situation ?? null, advice: truncate(String(a.opinion.advice ?? ""), 600) })),
+					delivered: delivery.deliveredMs === null ? null : { prUrl: delivery.deliveredUrl, firstSeen: new Date(delivery.deliveredMs).toISOString(), spentAfterUsd: ind.afterDeliveryUsd },
+					indicators: ind,
+					triggers: trig,
+					ref,
+					treasury,
+				});
+			};
 			const launch = (audit, digest) => {
 				try {
 					startAudit({ runner, paths, model: audit.model, bundle: bundleOf(audit, digest), projectId: project.id, auditId: audit.auditId, timeoutMs: auditCfg.timeoutMs });
@@ -794,6 +811,8 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 				triggers: crossed,
 				auditDeferred,
 				lastAudit: redactedAudit((p.data.audits ?? []).at(-1) ?? null),
+				// The newest audit that has an opinion: the alignment ledger and D15 read it (#53), even after a later audit failed.
+				lastOpinion: lastOpinionOf(p.data.audits),
 				ownerCall: p.data.ownerCall ?? null,
 				rounds,
 			};

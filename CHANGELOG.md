@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- The owner's original request reaches alignment and the budget audit. (#53)
+  - A skill invocation's first request is the `<user-request>` body, not the `<skill-instruction>` text before it (alignment ledger `firstRequest`, D15 requests, audit request evidence).
+  - The audit bundle quotes the owner's requests sent before the goal was set (first 2 and last 2, 4,000 characters each) and the `Owner's words` paragraph of the ulw-loop `brief.md` (3,000 characters, redacted); criterion origin counts both as owner requests. Requests no goal held expire after `budget.retentionDays`.
+  - The newest budget audit opinion (assessment, criteria with origin, who decides, advice) is written to `alignment/<sid>.json` as `budgetAudit` and passed with D15 scope checks.
 - The sensor holds budget messages for the next running turn (including goal continuations) or prompt. If a running turn ends during delivery, the message is appended without starting another turn. Notices show their composition time and delivery delay; held estimate requests refresh their spend from the latest available project ledger snapshot. The estimate verdict and capacity check use current ledger spend when processing the answer. An audit opinion not shown within an hour is dropped and recorded as `message-expired` (`stale`); an undelivered opinion leaves its audit eligible for replacement under the existing retry limits. (#51)
 - One auditor definition (`src/audit/auditor-spec.mjs`, stance prompts in `src/audit/prompts/`) for all four audits: the budget ladder, session-day usage, change review and the owner-requested top-model audit. (#45)
   - Ladder steps think one notch lower (`medium`, `high`, `xhigh`) and grow more adversarial: step 1 neutral, step 2 skeptical (assume the spend is waste, look for evidence it is not), step 3 opposing (why the goal cannot finish, which criteria the agent added itself). Session-day and change-review audits take the current step (step 1 below the first tier).
