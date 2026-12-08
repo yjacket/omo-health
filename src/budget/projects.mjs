@@ -261,10 +261,8 @@ function applyBlock(ctx) {
 	}
 
 	const value = validation.value;
-	// An estimate answers the request, whose remaining work starts at the spend the request stated (#51); a change block
-	// is written against the spend now.
-	const base = block.kind === "estimate" && finite(data.requestSpentUsd) ? data.requestSpentUsd : ctx.spentUsd;
-	const adjusted = adjust(value, ref, base);
+	// A held request's spend may predate the answer. Capacity and the verdict both use the ledger at evaluation.
+	const adjusted = adjust(value, ref, ctx.spentUsd);
 
 	if (block.kind === "estimate") {
 		const estimates = listOf(data, "estimates");
@@ -492,13 +490,11 @@ export function evaluate({
 	// Rule 2: only an ACTIVE goal is asked; an inactive goal keeps tracking spend and status.
 	if (goalActive && next.status === STATUS_TRACKING && !finite(data.requestSentMs) && spentUsd >= estimateAfterUsd) {
 		data.requestSentMs = now;
-		data.requestSpentUsd = spentUsd;
 		next.status = STATUS_REQUESTED;
 		actions.push(actionKindMessage("budget-request", next.sessionId, {
 			projectId: next.id,
 			revision: next.revision,
 			spentUsd,
-			spentAtEstimateUsd: spentUsd,
 			estimateAfterUsd,
 			ref,
 			treasury,

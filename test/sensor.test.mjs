@@ -546,7 +546,7 @@ test("#51: during a goal, held budget messages join the next continuation turn a
 	// The goal extension starts the next turn from a custom message: agent_start, no input event.
 	b.ctx.idleValue = false;
 	await b.s.fp.emit("agent_start", b.ctx);
-	assert.deepEqual(b.s.fp.sent.map((item) => item.opts), [{ deliverAs: "steer", triggerTurn: true }, { deliverAs: "steer", triggerTurn: true }]);
+	assert.deepEqual(b.s.fp.sent.map((item) => item.opts), [{ deliverAs: "steer", triggerTurn: undefined }, { deliverAs: "steer", triggerTurn: undefined }]);
 	assert.match(b.s.fp.sent[0].message.content, /The goal had spent \$0\.57 when the audit looked\./);
 	assert.match(b.s.fp.sent[1].message.content, /has spent \$10\.26/);
 	assert.deepEqual([b.receipt(opinion), b.receipt(request)], ["delivered", "delivered"]);
@@ -559,7 +559,7 @@ test("#51: a budget message picked up while a turn runs joins it at once; a goal
 	b.ctx.idleValue = false;
 	b.post("1-dec", "budget-decision");
 	await b.s.handle.__test.inbox();
-	assert.deepEqual(b.s.fp.sent.map((item) => item.opts), [{ deliverAs: "steer", triggerTurn: true }]);
+	assert.deepEqual(b.s.fp.sent.map((item) => item.opts), [{ deliverAs: "steer", triggerTurn: undefined }]);
 	assert.equal(b.receipt("1-dec"), "delivered");
 	b.post("2-req", "budget-request");
 	b.ctx.idleValue = true;
@@ -569,6 +569,51 @@ test("#51: a budget message picked up while a turn runs joins it at once; a goal
 	await b.s.fp.emit("agent_start", b.ctx);
 	assert.equal(b.s.fp.sent.length, 1);
 	assert.equal(b.receipt("2-req"), "goal-ended");
+});
+
+test("#51: a held goal-turn join appends without waking if the turn ends during send", async () => {
+	const b = await budgetSession({ id: "g1", status: "active" });
+	b.post("1-req", "budget-request");
+	await b.s.handle.__test.inbox();
+	assert.equal(b.receipt("1-req"), "held");
+	const send = b.s.fp.pi.sendMessage;
+	let delivery;
+	b.s.fp.pi.sendMessage = async (message, opts) => {
+		// The engine persists the header before it acts on these options; the turn can end during that await.
+		await Promise.resolve();
+		b.ctx.idleValue = true;
+		delivery = opts.triggerTurn ? "new-turn" : opts.triggerTurn === false ? "not-joined" : "append";
+		send(message, opts);
+	};
+	b.ctx.idleValue = false;
+	await b.s.fp.emit("agent_start", b.ctx);
+	assert.equal(delivery, "append");
+	assert.deepEqual(b.s.fp.sent[0].opts, { deliverAs: "steer", triggerTurn: undefined });
+	assert.equal(b.receipt("1-req"), "delivered");
+});
+
+test("#51: a held estimate request shows the latest project spend at release, not pickup", async () => {
+	const b = await budgetSession({ id: "g1", status: "active" });
+	const written = b.s.now();
+	const request = postComposed(b, composeBudgetRequest({ sessionId: "s-1", now: written, projectId: "s-1:g1", spend: { costUsd: 10.26 } }));
+	await b.s.handle.__test.inbox();
+	assert.equal(b.receipt(request), "held");
+	b.s.advance(8.5 * 3600_000);
+	const budgetDir = path.join(b.s.home, "budget");
+	fs.mkdirSync(budgetDir, { recursive: true });
+	fs.writeFileSync(path.join(budgetDir, "snapshot.json"), JSON.stringify({
+		updatedMs: b.s.now(),
+		projects: [
+			{ id: "s-1:old", spentUsd: 999, mainUsd: 999, childUsd: 0 },
+			{ id: "s-1:g1", spentUsd: 382.65, mainUsd: 100, childUsd: 280 },
+		],
+	}));
+	await b.s.fp.emit("input", b.ctx, { source: "interactive", text: "status?" });
+	const [sent] = b.s.fp.sent;
+	assert.match(sent.message.content, /has spent \$382\.65 \(main \$100\.00, subagents \$280\.00\)/);
+	assert.doesNotMatch(sent.message.content, /\$10\.26|its figures are as of then/);
+	assert.equal(sent.message.details.spendUsd, 382.65);
+	assert.equal(b.receipt(request), "delivered");
 });
 
 test("#51: a delivered budget message states when it was written, from the composition time even after an office retry", async () => {

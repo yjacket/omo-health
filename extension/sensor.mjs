@@ -291,7 +291,7 @@ export default function omoHealthSensor(pi, options = {}) {
 		// when triggerTurn is not false); otherwise the message's own delivery applies. A scope check never starts a turn.
 		const join = ["steer", "followUp"].includes(message.busyDeliverAs) && !isIdle();
 		const deliverAs = join ? message.busyDeliverAs : ["steer", "followUp", "nextTurn"].includes(message.deliverAs) ? message.deliverAs : "followUp";
-		return pi.sendMessage(payload, { deliverAs, triggerTurn: join || (message.kind === "scope-check" ? false : Boolean(message.triggerTurn)) });
+		return pi.sendMessage(payload, { deliverAs, triggerTurn: join ? true : message.kind === "scope-check" ? false : message.triggerTurn });
 	}
 
 	const receipt = (message, result) => writeJsonAtomic(path.join(dirs.receipts, `${message.id}.json`), { id: message.id, sessionId, deliveredMs: now(), kind: message.kind, result });
@@ -299,17 +299,31 @@ export default function omoHealthSensor(pi, options = {}) {
 	const budgetHeld = (message) => message.kind === "self-notice" && message.deliverAs === "nextTurn" && String(message.details?.actionKind ?? "").startsWith("budget-");
 	const goalBound = (message) => budgetHeld(message) && GOAL_BOUND.has(message.details.actionKind);
 
-	/**
-	 * #51: the first line says when the message was written and, when it arrives a minute or more later, that its figures
-	 * are as of then. writtenMs is the composition time; createdMs is restamped when the office retries a message.
-	 */
-	function stamped(message) {
+	/** Stamp the composition time (createdMs is restamped on inbox retries) and refresh an estimate request's spend. */
+	async function prepareHeld(message) {
 		const written = Number.isFinite(message.details?.writtenMs) ? message.details.writtenMs : message.createdMs;
 		if (!Number.isFinite(written)) return message;
-		const late = now() - written;
+		const released = now();
+		const late = released - written;
 		const ago = late < 3600_000 ? `${Math.round(late / 60_000)} min` : `${(late / 3600_000).toFixed(1)} h`;
-		const line = `[written ${utc(written)}${late >= 60_000 ? `, delivered ${ago} later; its figures are as of then` : ""}]`;
-		return { ...message, content: `${line}\n${message.content}` };
+		const stamp = `written ${utc(written)}${late >= 60_000 ? `, delivered ${ago} later` : ""}`;
+		if (message.details?.actionKind === "budget-request") {
+			// The office publishes the same inclusive project spend it uses to evaluate estimates.
+			const snapshot = await readJson(path.join(home, "budget", "snapshot.json"));
+			if (Number.isFinite(snapshot?.updatedMs) && snapshot.updatedMs > written && Array.isArray(snapshot.projects)) {
+				const row = snapshot.projects.find((p) => p?.id === message.details.projectId);
+				if (row && [row.spentUsd, row.mainUsd, row.childUsd].every(Number.isFinite)) {
+					const usd = (n) => `$${n.toFixed(2)}`;
+					// Replace only the spend clause of composeBudgetRequest; the reference and treasury stay as written.
+					const content = message.content.replace(/" has spent \$[\d.-]+ \(main \$[\d.-]+, subagents \$[\d.-]+\)(?= and needs your estimate;)/,
+						() => `" has spent ${usd(row.spentUsd)} (main ${usd(row.mainUsd)}, subagents ${usd(row.childUsd)})`);
+					if (content !== message.content || row.spentUsd === message.details.spendUsd) {
+						return { ...message, content: `[${stamp}; spend as of ${utc(snapshot.updatedMs)}, other figures as written]\n${content}`, details: { ...message.details, spendUsd: row.spentUsd } };
+					}
+				}
+			}
+		}
+		return { ...message, content: `[${stamp}${late >= 60_000 ? "; its figures are as of then" : ""}]\n${message.content}` };
 	}
 
 	/** The goal the message was written for is still this session's goal and has not ended. Unverifiable reads as live. */
@@ -349,7 +363,7 @@ export default function omoHealthSensor(pi, options = {}) {
 		while (heldForPrompt.length && stillRunning()) {
 			const message = heldForPrompt[0];
 			const result = await heldResult(message);
-			if (result === "delivered") await send(stamped(message));
+			if (result === "delivered") await send(await prepareHeld(message));
 			heldForPrompt.shift();
 			await receipt(message, result);
 		}
@@ -364,10 +378,10 @@ export default function omoHealthSensor(pi, options = {}) {
 
 	/**
 	 * A turn is running (a goal continuation, a wake): held messages join it as steer, taken at its next tool boundary (#51).
-	 * senpi joins a running turn only when triggerTurn is not false; the idle check stops the loop before a send could start
-	 * a turn of its own. Same job name as releaseHeld, so the two never run at once.
+	 * With triggerTurn unset, senpi steers while running and only appends if the turn ends during the send.
+	 * Same job name as releaseHeld, so the two never run at once.
 	 */
-	const joinHeld = safe("release", () => releaseEach((message) => deliver({ ...message, busyDeliverAs: undefined, deliverAs: "steer", triggerTurn: true }), () => !isIdle()));
+	const joinHeld = safe("release", () => releaseEach((message) => deliver({ ...message, busyDeliverAs: undefined, deliverAs: "steer", triggerTurn: undefined }), () => !isIdle()));
 
 	const inbox = safe("inbox", async () => {
 		if (await refreshStopped()) return;
