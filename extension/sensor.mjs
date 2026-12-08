@@ -157,6 +157,8 @@ export function foldBudgetBlocks(markdown, { isStreaming = false } = {}) {
 	const out = [];
 	let fence = false;
 	let open = null;
+	// The summary is its own paragraph: text right after a folded block must not join its line.
+	let apart = false;
 	const paragraph = () => {
 		if (out.length > 0 && out[out.length - 1].trim() !== "") out.push("");
 	};
@@ -172,14 +174,20 @@ export function foldBudgetBlocks(markdown, { isStreaming = false } = {}) {
 			} else {
 				paragraph();
 				out.push(budgetSummary(open.kind, body));
+				apart = true;
 			}
 			open = null;
 			continue;
 		}
 		if (BUDGET_FENCE.test(line)) fence = !fence;
 		const tag = fence ? null : BUDGET_OPEN.exec(line);
-		if (tag) open = { kind: tag[1], tag: line, lines: [] };
-		else out.push(line);
+		if (tag) {
+			open = { kind: tag[1], tag: line, lines: [] };
+			continue;
+		}
+		if (apart && line.trim() !== "") out.push("");
+		apart = false;
+		out.push(line);
 	}
 	if (open !== null) {
 		if (isStreaming) {
