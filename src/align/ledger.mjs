@@ -1,6 +1,6 @@
 import path from "node:path";
 import { atomicWriteJson, listDirSafe, readJsonSafe } from "../util/fsx.mjs";
-import { truncate } from "../util/text.mjs";
+import { redact, truncate } from "../util/text.mjs";
 
 const SAFE_ID = /^[A-Za-z0-9_.-]+$/;
 const ACTIVE = new Set(["active", "running", "in_progress", "pending"]);
@@ -22,11 +22,42 @@ function activityRecord(activity) {
 }
 
 /**
+ * The newest budget audit opinion on a session's goals (the budget snapshot's project rows, src/budget/office.mjs
+ * lastAudit or, when that one has none, lastOpinion), cut to its alignment part: whether the criteria came from the
+ * owner and whether the work is justified (#53).
+ */
+export function budgetAuditOf(budget, sessionId) {
+	let best = null;
+	for (const project of budget?.projects ?? []) {
+		const last = project?.lastAudit?.opinion ? project.lastAudit : project?.lastOpinion;
+		if (project.sessionId !== sessionId || !last?.opinion || (best && !(last.ms > best.ms))) continue;
+		best = { ...last, projectId: project.id };
+	}
+	if (!best) return null;
+	const o = best.opinion;
+	// Redacted again before cutting: this file is written to disk, whatever produced the snapshot.
+	const cut = (value, max) => truncate(redact(String(value ?? "")), max);
+	return {
+		projectId: best.projectId,
+		auditId: best.auditId,
+		ms: best.ms,
+		model: best.model ?? null,
+		assessment: o.assessment ?? null,
+		criteriaStatus: o.criteriaStatus ?? null,
+		situation: cut(o.situation, 600),
+		criteria: (Array.isArray(o.criteria) ? o.criteria : []).slice(0, 10).map((c) => ({ criterion: cut(c?.criterion, 200), origin: c?.origin ?? null, status: c?.status ?? null, judgment: cut(c?.judgment, 300) })),
+		decides: (Array.isArray(o.decides) ? o.decides : []).slice(0, 4).map((d) => ({ who: d?.who ?? null, what: cut(d?.what, 300) })),
+		advice: cut(o.advice, 600),
+	};
+}
+
+/**
  * One session's alignment ledger (plan todo 24): the original goal, the latest requests,
  * open commitments and the scope checks sent. `previous` carries the todo list across user
- * turns (activity resets on each turn) and the nudge history.
+ * turns (activity resets on each turn) and the nudge history. `budgetAudit` is the newest budget audit opinion
+ * (budgetAuditOf): null once the snapshot no longer shows one; undefined (no snapshot this tick) keeps the one before.
  */
-export function buildLedger(session, previous, newNudges = []) {
+export function buildLedger(session, previous, newNudges = [], budgetAudit = undefined) {
 	const anchor = session.anchor;
 	const goal = anchor?.objective
 		? { objective: truncate(anchor.objective, 500), status: anchor.status ?? null, source: anchor.source }
@@ -45,6 +76,7 @@ export function buildLedger(session, previous, newNudges = []) {
 			goalActive: Boolean(goal && ACTIVE.has(goal.status)),
 		},
 		nudges,
+		budgetAudit: budgetAudit === undefined ? previous?.budgetAudit ?? null : budgetAudit,
 		// What the detector judges from: the newest steps, so an operator can see why a note was (not) sent.
 		steps: (session.steps ?? []).slice(-50),
 		activity: activityRecord(session.activity),
@@ -73,7 +105,7 @@ export function writeLedgers(paths, { world, findings = [] } = {}, now, cache = 
 			cache.set(session.id, saved ? JSON.stringify({ ...saved, updatedMs: undefined }) : undefined);
 		}
 		const previousText = cache.get(session.id);
-		const ledger = buildLedger(session, previousText ? JSON.parse(previousText) : undefined, nudgesBySession.get(session.id));
+		const ledger = buildLedger(session, previousText ? JSON.parse(previousText) : undefined, nudgesBySession.get(session.id), world.budget ? budgetAuditOf(world.budget, session.id) : undefined);
 		const text = JSON.stringify({ ...ledger, updatedMs: undefined });
 		if (text === previousText) continue;
 		atomicWriteJson(file, { ...ledger, updatedMs: now });

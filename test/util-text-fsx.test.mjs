@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { encodeClaudeProjectDir, isInside, resolvePaths } from "../src/paths.mjs";
 import { atomicWriteJson, readJsonSafe } from "../src/util/fsx.mjs";
-import { commandLineText, normalizeCommand, redact, splitWindowsCommandLine } from "../src/util/text.mjs";
+import { commandLineText, normalizeCommand, ownerText, redact, splitWindowsCommandLine } from "../src/util/text.mjs";
 import { kst } from "../src/util/time.mjs";
 
 test("normalizeCommand makes a Windows command line comparable to the tool argument", () => {
@@ -106,4 +106,19 @@ test("redact masks CLAUDE_CODE_OAUTH_TOKEN in every shell and JSON shape, and ma
 		assert.deepEqual(JSON.parse(json).n, 1, `${shape}: still JSON`);
 	}
 	assert.equal(redact(JSON.stringify({ c: shapes.double })), JSON.stringify({ c: 'export CLAUDE_CODE_OAUTH_TOKEN="[REDACTED]"; claude' }));
+});
+
+test("ownerText unwraps only a skill invocation; a message that mentions the tags stays whole (#53 review)", () => {
+	// The owner's own sentence from issue #53, and a request about the parser: no closed skill block, nothing removed.
+	for (const plain of [
+		"첫 요청을 기록할 때 스킬 안내문(<skill-instruction>)을 빼고 <user-request> 본문을 우선 남긴다. 그리고 README도 고쳐라.",
+		"fix how we parse <user-request> tags; also update the changelog and README",
+		"<user-request>quoted on its own</user-request> is how senpi wraps the ask",
+	]) assert.equal(ownerText(plain), plain);
+	const skill = 'The user explicitly invoked the "ulw-plan" skill. Follow the instructions in <skill-instruction> as binding.\n\n<skill-instruction name="ulw-plan">\nQuote <user-request> bodies verbatim.\n</skill-instruction>';
+	assert.equal(ownerText(`${skill}\n\n<user-request>\n  the real ask  \n</user-request>`), "the real ask");
+	// An empty request leaves the preamble without the skill text and without the bare tags.
+	const empty = ownerText(`${skill}\n\n<user-request> </user-request>`);
+	assert.ok(!empty.includes("<user-request>") && !empty.includes("Quote <user-request>"), empty);
+	assert.ok(empty.startsWith("The user explicitly invoked"), empty);
 });

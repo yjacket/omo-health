@@ -5,7 +5,7 @@ import { redirectTargets } from "../detect/classify.mjs";
 import { refreshFailureOf } from "../detect/provider.mjs";
 import { listDirSafe, statSafe } from "../util/fsx.mjs";
 import { JsonlTail } from "../util/tail.mjs";
-import { redact, sha1, truncate } from "../util/text.mjs";
+import { ownerText, redact, sha1, truncate } from "../util/text.mjs";
 import { toMs } from "../util/time.mjs";
 import { heartbeatOwns, LiveSessions, subjectKey, subjectOf } from "../session-subject.mjs";
 import { readGoal, readUlwGoals } from "./anchors.mjs";
@@ -68,7 +68,7 @@ function firstUserFromHead(file) {
 		for (const line of head.slice(0, head.lastIndexOf("\n") + 1).split("\n")) {
 			try {
 				const entry = JSON.parse(line);
-				if (entry.type === "message" && entry.message?.role === "user") return truncate(redact(textOf(entry.message.content)), 1000);
+				if (entry.type === "message" && entry.message?.role === "user") return truncate(ownerText(redact(textOf(entry.message.content))), 1000);
 			} catch { /* Partial or malformed JSONL line. */ }
 		}
 	} catch { /* Session file may have disappeared. */ }
@@ -297,7 +297,8 @@ export class SessionTracker {
 		else if (role === "toolResult") this.applyToolResult(m, ms);
 		else if (role === "user") {
 			this.abandonPending();
-			const text = textOf(m.content);
+			// A skill invocation keeps the owner's <user-request>, not the skill text before it (#53).
+			const text = ownerText(textOf(m.content));
 			if (s.firstUserText === undefined) s.firstUserText = truncate(redact(text), 1000);
 			pushCapped(s.userTurns, { ms, text: truncate(redact(text), 400) }, 20);
 			s.activity = freshActivity(ms);

@@ -4,7 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { createBudgetStore } from "../src/budget/store.mjs";
+import { sessionRequestsKey } from "../src/budget/ingest.mjs";
+import { SESSION_REQUEST_DAYS, createBudgetStore } from "../src/budget/store.mjs";
 import { closeDb, openDb, SCHEMA_VERSION } from "../src/db/db.mjs";
 import { resolvePaths } from "../src/paths.mjs";
 import { tmpDir } from "./helpers/fixtures.mjs";
@@ -276,4 +277,17 @@ test("prune drops the audit evidence of a project closed before the cutoff; a li
 		assert.equal(store.evidence(id, "request").total, 1, id);
 	}
 	assert.equal(store.getProject("old").status, "closed", "the project row itself is kept");
+});
+
+test("a session's requests no goal held (the original ask, #53) keep only the first and latest few and expire after SESSION_REQUEST_DAYS", (t) => {
+	const { store } = setup(t);
+	const key = sessionRequestsKey("s1");
+	const ask = (i) => store.recordEvidence(key, { id: `r${i}`, ms: T - DAY + i, kind: "request", data: { text: `ask ${i}` } });
+	for (let i = 0; i < 6; i++) ask(i);
+	assert.equal(store.keepEvidence(key, "request", { first: 2, last: 2 }), 2);
+	assert.deepEqual(store.evidence(key, "request", { first: 10 }).items.map((r) => r.text), ["ask 0", "ask 1", "ask 4", "ask 5"]);
+	// Past SESSION_REQUEST_DAYS (7), well inside the 90-day retention, a goal-less request is gone; the recent ones stay.
+	store.recordEvidence(key, { id: "old", ms: T - (SESSION_REQUEST_DAYS + 1) * DAY, kind: "request", data: { text: "an ask from last week" } });
+	assert.deepEqual(store.prune(T, 90), { usageEvents: 0, quotaSamples: 0, evidence: 1 });
+	assert.deepEqual(store.evidence(key, "request", { first: 10 }).items.map((r) => r.text), ["ask 0", "ask 1", "ask 4", "ask 5"]);
 });

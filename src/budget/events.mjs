@@ -5,12 +5,13 @@
 // tool result shows, each capped here so a long transcript never grows the ledger without bound.
 
 import { REVIEW_AGENTS } from "../align/steps.mjs";
-import { redact } from "../util/text.mjs";
+import { ownerText, redact } from "../util/text.mjs";
 import { ROUND } from "../detect/align.mjs";
 import { extractBlocks } from "./protocol.mjs";
 
 /**
- * Characters kept per evidence item; a request keeps its head and tail (a skill wrapper puts the owner's words last).
+ * Characters kept per evidence item; a request keeps its head and tail. A skill invocation keeps only its <user-request>
+ * body (src/util/text.mjs ownerText): the skill text before it is not the owner's (#53).
  * Every text is redacted before it is cut: a cut can drop the prefix (`sk-ant-`, `Bearer `) the redaction matches on.
  */
 export const REQUEST_CHARS = 4000;
@@ -124,7 +125,7 @@ export function extractEvents(entry, ctx = {}) {
 	}
 	if (entry.type === "message" && entry.message?.role === "user") {
 		const text = textOf(entry.message.content).trim();
-		if (text) evidence.push({ kind: "request", data: { text: headTail(redact(text), REQUEST_CHARS) } });
+		if (text) evidence.push({ kind: "request", data: { text: headTail(ownerText(redact(text)), REQUEST_CHARS) } });
 		if (text.startsWith(DEFERRED_ANSWER)) evidence.push({ kind: "owner-answer", data: { via: "deferred" } });
 		return result;
 	}

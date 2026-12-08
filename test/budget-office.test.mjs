@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { sessionRequestsKey } from "../src/budget/ingest.mjs";
 import { createBudgetOffice } from "../src/budget/office.mjs";
 import { detect as detectBudget } from "../src/detect/budget.mjs";
 import { createBudgetStore } from "../src/budget/store.mjs";
@@ -1127,4 +1128,64 @@ test("(#45 c) step 2 adds subagent and PR/CI evidence at high effort with the sk
 	assert.ok(three.includes("## Stance (review step 3 of 3)") && three.includes("Stance for this review: opposing."));
 	const origins = (bundle) => [...bundle.matchAll(/"id": "(C00\d)",[\s\S]*?"origin": "(owner|agent)"/g)].map((m) => [m[1], m[2]]);
 	assert.deepEqual(origins(three), [["C001", "owner"], ["C002", "agent"]], "a criterion an owner request quotes is owner-given; the rest are agent-added");
+});
+
+test("(#53) the audit bundle quotes the owner's ask from before the goal (the <user-request>, not the skill text) and the brief's owner words; criteria they quote are owner-given", (t) => {
+	const c = setup(t);
+	reviewLoop(c, { count: 31 });
+	// The owner asked 3 h before the agent set the goal, through a skill invocation (senpi puts the skill text first).
+	const skill = `The user explicitly invoked the "ulw-plan" skill.\n<skill-instruction name="ulw-plan">\n${"Plan the work in waves before any edit. ".repeat(150)}\n</skill-instruction>`;
+	const ask = "폰은 갤럭시이고 대화 중에 꺼지면 안 된다. 안드로이드 앱도 검토 대상이다.";
+	const [header, ...rest] = fs.readFileSync(c.file, "utf8").trimEnd().split("\n");
+	const early = JSON.stringify(E.user(`${skill}\n\n<user-request>\n${ask}\n</user-request>`, T0 - 33 * HOUR));
+	fs.writeFileSync(c.file, `${[header, early, ...rest].join("\n")}\n`);
+	const loop = path.join(c.cwd, ".omo", "ulw-loop", c.sid);
+	fs.mkdirSync(loop, { recursive: true });
+	fs.writeFileSync(path.join(loop, "brief.md"), "Goal: phone voice loop.\n\nOwner's words (binding, verbatim): \"앱일지 웹일지 정하지 않았다 그 내용대로 타협없이 구현하여야 한다\"\n\nPlan: see the plan file.\n");
+	fs.writeFileSync(path.join(loop, "goals.json"), JSON.stringify({ goals: [{ id: "G1", title: "voice", status: "active", successCriteria: [
+		{ id: "C001", scenario: "앱일지 웹일지 정하지 않았다 그 내용대로 타협없이", status: "pending" },
+		{ id: "C002", scenario: "폰은 갤럭시이고 대화 중에 꺼지면 안 된다", status: "pending" },
+		{ id: "C003", scenario: "the screen stays on while the page is in front", status: "pending" },
+	] }] }));
+	const runner = createFakeRunner({ outcomes: { "budget-audit": { status: "running" } } });
+	ticks(c.office({ runner }), c);
+	assert.equal(runner.starts.length, 1);
+	const bundle = bundleOf(runner.starts[0]);
+	const section = (title) => bundle.slice(bundle.indexOf(`## ${title}`), bundle.indexOf("\n## ", bundle.indexOf(`## ${title}`) + 3));
+	const original = section("Original ask");
+	assert.ok(original.includes(ask) && original.includes(new Date(T0 - 33 * HOUR).toISOString()), "the pre-goal request is quoted with its time");
+	assert.ok(!bundle.includes("Plan the work in waves"), "the skill text is not quoted as the owner's");
+	assert.ok(section("Owner's words the brief quotes").includes("앱일지 웹일지 정하지 않았다"));
+	assert.ok(!section("Owner's words the brief quotes").includes("Plan: see the plan file"), "only the owner-words paragraph");
+	const origins = [...bundle.matchAll(/"id": "(C00\d)",[\s\S]*?"origin": "(owner|agent)"/g)].map((m) => [m[1], m[2]]);
+	assert.deepEqual(origins, [["C001", "owner"], ["C002", "owner"], ["C003", "agent"]], "the brief's owner words and the pre-goal ask count as owner requests");
+});
+
+test("(#53 review M1) a session without a goal keeps only its first and latest two requests", (t) => {
+	const c = setup(t);
+	writeJsonl(c.file, [E.header(c.sid, c.cwd, T0 - 10 * HOUR), ...Array.from({ length: 10 }, (_, i) => E.user(`request ${i}`, T0 - 9 * HOUR + i * MIN))]);
+	ticks(c.office(), c, 1);
+	assert.deepEqual(c.store.evidence(sessionRequestsKey(c.sid), "request", { first: 10 }).items.map((r) => r.text), ["request 0", "request 1", "request 8", "request 9"]);
+});
+
+test("(#53 review M2) the brief's owner ask is read from a labelled line or heading in the shapes real briefs use, never from a sentence that mentions it", (t) => {
+	const shapes = [
+		["# Brief: pi-edge (planning-only run)\n\nUser request: review moving the recorder to a Pi-class board.\nKeep the uploader.\n\nDurable constraints: planning only.", "review moving the recorder to a Pi-class board.\nKeep the uploader."],
+		["검수 화면을 만든다.\n사용자 요청 원문: \"검수 페이지가 없다면 어떻게 만들지 사용자 입장에서 생각해 보라.\" 이상 상태를 정의하고 계획을 세운다.\n제약: DB에 넣지 않는다.", "\"검수 페이지가 없다면 어떻게 만들지 사용자 입장에서 생각해 보라.\""],
+		["## Owner's words\n\n\"앱일지 웹일지 정하지 않았다\"\n\n## Plan\n\nwake lock first", "\"앱일지 웹일지 정하지 않았다\""],
+		["Report back keeping the owner's words verbatim: quote them.\n\nThis paragraph is the agent's own plan.", null],
+	];
+	for (const [brief, expected] of shapes) {
+		const c = setup(t);
+		reviewLoop(c, { count: 31 });
+		const loop = path.join(c.cwd, ".omo", "ulw-loop", c.sid);
+		fs.mkdirSync(loop, { recursive: true });
+		fs.writeFileSync(path.join(loop, "brief.md"), brief);
+		const runner = createFakeRunner({ outcomes: { "budget-audit": { status: "running" } } });
+		ticks(c.office({ runner }), c);
+		const bundle = bundleOf(runner.starts[0]);
+		const start = bundle.indexOf("## Owner's words the brief quotes");
+		const section = bundle.slice(start, bundle.indexOf("\n## ", start + 3)).split("\n\n").slice(1).join("\n\n").trim();
+		assert.equal(section, expected ?? "not recorded", brief.slice(0, 40));
+	}
 });

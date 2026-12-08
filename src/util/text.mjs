@@ -79,6 +79,25 @@ export function redact(value) {
 	return text;
 }
 
+const SKILL_INSTRUCTION = /<skill-instruction\b[^>]*>[\s\S]*?<\/skill-instruction>/g;
+const USER_REQUEST = /<user-request>([\s\S]*?)<\/user-request>/g;
+
+/**
+ * The owner's own words in a user message. A skill invocation wraps them: the skill's text in a closed
+ * <skill-instruction> block (often 20 000 characters) first and the request in <user-request> last, so a head cut
+ * keeps only the skill text (#53). Only a message with a closed skill block is unwrapped: the block goes first (it can
+ * quote the tags), then the last non-empty closed <user-request> body wins, else what is left without the tags. Any
+ * other message, also one that only mentions the tags, is returned as it is.
+ */
+export function ownerText(value) {
+	const text = String(value ?? "");
+	if (!text.includes("</skill-instruction>")) return text;
+	const rest = text.replace(SKILL_INSTRUCTION, "");
+	if (rest === text) return text;
+	const request = [...rest.matchAll(USER_REQUEST)].map((m) => m[1].trim()).filter(Boolean).at(-1);
+	return request ?? rest.replace(USER_REQUEST, "").trim();
+}
+
 export function truncate(value, max) {
 	const text = String(value ?? "");
 	return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`;

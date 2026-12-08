@@ -11,8 +11,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { createTaskStoreReader, senpiTaskStoreDir } from "../collect/tasks.mjs";
 import { listDirSafe, readJsonSafe, readTextSafe, statSafe } from "../util/fsx.mjs";
-import { redact } from "../util/text.mjs";
+import { redact, truncate } from "../util/text.mjs";
 import { toMs } from "../util/time.mjs";
+import { MAX_OWNER_WORDS_CHARS, ORIGINAL_REQUESTS } from "./audit.mjs";
 import { extractEvents } from "./events.mjs";
 
 const DAY_MS = 24 * 3600_000;
@@ -206,6 +207,49 @@ function readCriteria(cwd, sessionId) {
 	return { total: goals.length, evidenced, allEvidencedMs: evidenced === goals.length ? maxUpdated : null, items };
 }
 
+/** Evidence key of a session's requests that no goal holds: the owner's ask before the goal was set (#53). */
+export function sessionRequestsKey(sessionId) {
+	return `${sessionId}#requests`;
+}
+
+// How ulw-loop briefs label the owner's ask, at the start of a line: "Owner's words (binding, verbatim): ...",
+// "User request: ...", "사용자 요청 원문: ...", or a heading with that label and the ask below it. A sentence that only
+// mentions the words is not a label.
+const ASK_LABEL = String.raw`(?:owner['\u2019]s words|owner request|user request|사용자 요청(?: 원문)?|사용자 원문)[ \t]*(?:\([^)\n]*\))?`;
+const ASK_LINE = new RegExp(String.raw`^[ \t]*(?:\*\*)?${ASK_LABEL}[ \t]*:(?:\*\*)?[ \t]*(.*)$`, "iu");
+const ASK_HEADING = new RegExp(String.raw`^[ \t]*#{1,6}[ \t]*${ASK_LABEL}[ \t]*:?[ \t]*$`, "iu");
+const HEADING = /^[ \t]*#{1,6}[ \t]/;
+// A label followed by quotes keeps the quotes only: the brief's own prose often goes on after them.
+const QUOTED = /^(?:[ \t]*[|,]?[ \t]*(?:"[^"\n]*"|\u201c[^\u201d\n]*\u201d))+/u;
+
+/** The owner's ask a brief.md labels (every labelled part, in order), or null. */
+function ownerWordsOf(text) {
+	const lines = String(text ?? "").split(/\r?\n/);
+	const parts = [];
+	for (let i = 0; i < lines.length; i++) {
+		const heading = ASK_HEADING.test(lines[i]);
+		const line = heading ? null : ASK_LINE.exec(lines[i]);
+		if (!heading && !line) continue;
+		// A label line runs to the end of its paragraph; a label heading owns everything up to the next heading.
+		const body = line ? [line[1]] : [];
+		let j = i + 1;
+		for (; j < lines.length && !HEADING.test(lines[j]) && (heading || lines[j].trim()); j++) body.push(lines[j]);
+		i = j - 1;
+		const value = body.join("\n").trim();
+		const quoted = value.match(QUOTED)?.[0].trim();
+		if (value) parts.push(quoted ?? value);
+	}
+	return parts.length ? parts.join("\n\n") : null;
+}
+
+/** `<cwd>/.omo/ulw-loop/<sid>/brief.md` -> the owner's ask it quotes (redacted, capped), or null. */
+function readOwnerWords(cwd, sessionId) {
+	if (!cwd) return null;
+	const words = ownerWordsOf(readTextSafe(path.join(cwd, ".omo", "ulw-loop", sessionId, "brief.md")) ?? "");
+	// Redact before cutting: a cut can drop the prefix the redaction matches on.
+	return words ? truncate(redact(words), MAX_OWNER_WORDS_CHARS) : null;
+}
+
 function listJsonl(dir, recursive) {
 	const out = [];
 	for (const entry of listDirSafe(dir, { withFileTypes: true })) {
@@ -350,7 +394,7 @@ export function createIngest({ paths, store, clock, config, readTaskStores }) {
 			work.sort((a, b) => a.stat.mtimeMs - b.stat.mtimeMs || (a.file < b.file ? -1 : 1));
 
 			for (const list of tasksByProject.values()) list.sort((a, b) => a.createdMs - b.createdMs);
-			const result = { files: 0, bytes: 0, inserted: 0, progress, goals, sessions, rounds: [], blocks: [], criteria: new Map(), tasks: tasksByProject };
+			const result = { files: 0, bytes: 0, inserted: 0, progress, goals, sessions, rounds: [], blocks: [], criteria: new Map(), ownerWords: new Map(), tasks: tasksByProject };
 			for (const item of work) {
 				if (budgetBytes <= 0) break;
 				const length = Math.min(item.stat.size - item.offset, budgetBytes);
@@ -420,7 +464,18 @@ export function createIngest({ paths, store, clock, config, readTaskStores }) {
 					const ms = out.usage?.ms ?? toMs(entry.timestamp) ?? null;
 					if (!Number.isFinite(ms)) continue;
 					const projectId = projectOf(ms);
-					if (!projectId) continue;
+					if (!projectId) {
+						// A request no goal holds (sent before the goal was set, or between goals) is the original ask the next
+						// goal's audit compares its criteria with (#53). Only requests, and per session only the first and the latest
+						// few (the audit quotes no more); the store drops them after SESSION_REQUEST_DAYS.
+						out.evidence.forEach((ev, index) => {
+							if (ev.kind !== "request") return;
+							const key = sessionRequestsKey(item.sessionId);
+							store.recordEvidence(key, { id: `${entry.id ?? lineOffset}:${index}`, ms, kind: ev.kind, data: ev.data });
+							store.keepEvidence(key, ev.kind, { first: ORIGINAL_REQUESTS, last: ORIGINAL_REQUESTS });
+						});
+						continue;
+					}
 					for (const round of out.rounds) {
 						store.recordRound(projectId, round, ms);
 						result.rounds.push({ projectId, round, ms });
@@ -440,7 +495,9 @@ export function createIngest({ paths, store, clock, config, readTaskStores }) {
 			for (const [sid, info] of sessions) {
 				const list = goals.get(sid) ?? [];
 				const current = projectOfGoals(sid, list.filter((g) => g.completedMs === null), now, graceMs);
-				if (current) result.criteria.set(current, readCriteria(info.cwd, sid));
+				if (!current) continue;
+				result.criteria.set(current, readCriteria(info.cwd, sid));
+				result.ownerWords.set(current, readOwnerWords(info.cwd, sid));
 			}
 			return result;
 		},

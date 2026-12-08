@@ -474,6 +474,18 @@ test("the finding carries the request age, the analyst question and a bounded le
 	assert.deepEqual(finding.data.ledger.requests, ["first request", "second request", "이거 왜 이러나요?"]);
 });
 
+test("the finding's ledger carries the budget auditor's newest opinion on the session's goal (#53)", () => {
+	const { world, session } = setup();
+	session.lastUser.textHead = "Why?";
+	session.activity.mutations = 1;
+	assert.equal(detect(world, {})[0].data.ledger.budgetAudit, null, "no budget snapshot, no opinion");
+	const opinion = { assessment: "waste-likely", criteriaStatus: "unmet", situation: "The plan dropped the Android app the owner left open.", advice: "Ask the owner before narrowing the always-on requirement to a wake lock.",
+		criteria: [{ criterion: "wake lock while the page is in front", origin: "agent", status: "met", judgment: "Narrows R12." }], decides: [{ who: "owner", what: "App or web (R42)." }] };
+	world.budget = { projects: [{ id: "s1:g1", sessionId: "s1", lastOpinion: { auditId: "a1", ms: T - MIN, model: "m", opinion } }] };
+	const audit = detect(world, {})[0].data.ledger.budgetAudit;
+	assert.deepEqual([audit.auditId, audit.assessment, audit.criteria[0].origin, audit.decides[0].who], ["a1", "waste-likely", "agent", "owner"]);
+});
+
 test("no request known means lastUserText null", () => {
 	const { world, session } = setup();
 	session.userTurns = [];
