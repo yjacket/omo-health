@@ -111,6 +111,87 @@ function terminalIdentity(env) {
 	return { kind: "herdr", workspaceId: env.HERDR_WORKSPACE_ID, tabId: env.HERDR_TAB_ID, paneId: env.HERDR_PANE_ID, socketPath: env.HERDR_SOCKET_PATH, binPath: env.HERDR_BIN_PATH };
 }
 
+// Screen-only fold of the <omo-budget> block (#54). Same grammar as src/budget/protocol.mjs extractBlocks, duplicated on
+// purpose (the sensor imports only node built-ins): a line-start open tag, a JSON body, a close tag, nothing inside ```
+// fences, a body over 8192 characters is not a block. The session log keeps the block as written; only the transcript
+// view changes (senpi registerMarkdownTransformer is display-only).
+const BUDGET_OPEN = /^<omo-budget\s+kind\s*=\s*"(estimate|change)"\s*>\s*$/;
+const BUDGET_CLOSE = /^\s*<\/omo-budget>\s*$/;
+const BUDGET_FENCE = /^\s*```/;
+const BUDGET_BODY_MAX = 8192;
+
+function budgetUsd(value) {
+	if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+	return `$${value < 10 ? Math.round(value * 10) / 10 : Math.round(value)}`;
+}
+
+function budgetPlain(text, max) {
+	const flat = String(text).replace(/\s+/g, " ").trim();
+	const cut = flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+	return cut.replace(/[\\`*_[\]<>#|~]/g, "\\$&");
+}
+
+/** One short Korean line for a budget block: `예산 견적 p50 $4 · 다음 확인: 회귀 실행 뒤`. */
+export function budgetSummary(kind, body) {
+	const label = kind === "change" ? "예산 증액 요청" : "예산 견적";
+	let parsed;
+	try {
+		parsed = JSON.parse(body);
+	} catch {
+		return `${label} (형식 오류)`;
+	}
+	const p50 = budgetUsd(parsed?.remainingUsd?.p50);
+	if (p50 === undefined) return `${label} (형식 오류)`;
+	const next = typeof parsed.nextCheckpoint === "string" && parsed.nextCheckpoint.trim() ? ` · 다음 확인: ${budgetPlain(parsed.nextCheckpoint, 60)}` : "";
+	return `${label} p50 ${p50}${next}`;
+}
+
+/**
+ * Replaces each budget block in assistant Markdown with its one-line summary; `expanded` (Ctrl+O) adds the body as a
+ * json fence under it. A block still streaming in shows as `<label> 작성 중`. Anything that is not a block stays as is.
+ */
+export function foldBudgetBlocks(markdown, { expanded = false, isStreaming = false } = {}) {
+	if (typeof markdown !== "string" || !markdown.includes("<omo-budget")) return markdown;
+	const lines = markdown.split(/\r?\n/);
+	const out = [];
+	let fence = false;
+	let open = null;
+	const paragraph = () => {
+		if (out.length > 0 && out[out.length - 1].trim() !== "") out.push("");
+	};
+	for (const line of lines) {
+		if (open !== null) {
+			if (!BUDGET_CLOSE.test(line)) {
+				open.lines.push(line);
+				continue;
+			}
+			const body = open.lines.join("\n").trim();
+			if (body.length > BUDGET_BODY_MAX) {
+				out.push(open.tag, ...open.lines, line);
+			} else {
+				paragraph();
+				out.push(budgetSummary(open.kind, body));
+				if (expanded) out.push("", "```json", body, "```");
+			}
+			open = null;
+			continue;
+		}
+		if (BUDGET_FENCE.test(line)) fence = !fence;
+		const tag = fence ? null : BUDGET_OPEN.exec(line);
+		if (tag) open = { kind: tag[1], tag: line, lines: [] };
+		else out.push(line);
+	}
+	if (open !== null) {
+		if (isStreaming) {
+			paragraph();
+			out.push(`${open.kind === "change" ? "예산 증액 요청" : "예산 견적"} 작성 중`);
+		} else {
+			out.push(open.tag, ...open.lines);
+		}
+	}
+	return out.join("\n");
+}
+
 export default function omoHealthSensor(pi, options = {}) {
 	const home = options.healthHome ?? process.env.OMO_HEALTH_HOME ?? path.join(os.homedir(), ".omo-health");
 	const repoRoot = options.repoRoot ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -640,6 +721,17 @@ export default function omoHealthSensor(pi, options = {}) {
 	if (!options.setupOnly) {
 		globalThis[Symbol.for("omo-health.sensor.active")] = source ?? repoRoot;
 	}
+	// Display-only: the session log and the model keep the block the daemon reads (#54).
+	if (!options.setupOnly) pi.registerMarkdownTransformer?.((markdown, context) => {
+		if (context?.messageType !== "assistant") return markdown;
+		let expanded = false;
+		try {
+			expanded = ctx?.ui?.getToolsExpanded?.() === true;
+		} catch {
+			// a ctx left over from a reload throws; show the folded line
+		}
+		return foldBudgetBlocks(markdown, { expanded, isStreaming: context.isStreaming === true });
+	});
 	pi.on("session_start", async (event, nextCtx) => {
 		capture(nextCtx);
 		resetChannelState();
