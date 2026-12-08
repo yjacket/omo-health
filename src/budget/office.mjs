@@ -42,9 +42,8 @@ const CALIBRATION_EVERY_MS = 10 * MIN;
 const PRUNE_EVERY_MS = HOUR;
 // The per-session-day share distribution (p95 on the dashboard) looks back this far, recomputed with calibration.
 const SHARE_HISTORY_MS = 30 * DAY;
-// A ladder tier is spent by an audit that produced an opinion (or is still in flight). A failed, timed-out, unavailable
-// or cancelled attempt leaves the tier open; a retry waits budget.audit.minGapMs after the last attempt, and after this
-// many attempts without an opinion the tier counts as spent so a permanently failing audit cannot loop (#24).
+// A ladder tier is spent by an audit with an opinion (unless undelivered) or still in flight. A retry waits
+// budget.audit.minGapMs after the last attempt, and after this many attempts the tier counts as spent (#24).
 const LADDER_ATTEMPTS = 3;
 const AUDIT_SPENDS_TIER = new Set(["done", "digesting", "running"]);
 // Owner requests the criterion-origin match reads (the oldest and the newest), more than the bundle shows verbatim.
@@ -441,6 +440,7 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 								opinion: polled.opinion,
 								model: running.model,
 								ladder: running.ladder ?? null,
+								spentUsd: running.spentUsd ?? null,
 							}));
 						} else {
 							// No verdict: the audit ends without an opinion; no decision was waiting for it.
@@ -606,7 +606,9 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 					}
 				} else if (reasons.length) {
 					const last = audits.at(-1) ?? null;
-					const newEvidence = !last || (ladderDue && !ladderRetry) || reasons.includes("change-review") || reasons.includes("session-day");
+					const lastSessionDay = sessionDayDue ? audits.findLast((a) => a.triggers?.includes("session-day")) : null;
+					const sessionDayRetry = lastSessionDay?.status === "undelivered" && now - lastSessionDay.ms < DAY;
+					const newEvidence = !last || (ladderDue && !ladderRetry) || reasons.includes("change-review") || (sessionDayDue && !sessionDayRetry);
 					const allowed = auditAllowed({ project: next, history: auditHistory(), now, cfg: budget, newEvidence });
 					// The auditor definition (#45): this audit's step, then the first audit.lanes model that is logged in, whose
 					// account is not short and whose estimated cost fits the audit reserve. Every usable model over: call the owner.
@@ -690,7 +692,7 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 
 		// 7b. Outbox: drop expired entries, every entry of a closed project and a goal-bound entry whose goal ended (one
 		// event each), then hand back every pending message. A message is never composed twice; the stored object is
-		// returned until acknowledge. A handed goal-bound message the sensor dropped (receipt goal-ended) gets its event here.
+		// returned until acknowledged. A handed message the sensor dropped (goal-ended or stale opinion) gets its event here.
 		let pendingMessages = [];
 		if (!shadow) {
 			for (const project of store.listProjects()) {
@@ -710,17 +712,31 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 					}
 					expire(entry.id, entry.message?.details?.actionKind ?? null, reason);
 				}
-				// A held receipt means the sensor still waits for the next prompt; any other receipt ends the watch. A message
-				// still held (or never receipted) after a week is recorded as expired: no prompt took it.
+				const data = { ...project.data };
+				// A held receipt means the sensor still waits for a turn; any other receipt ends the watch.
 				const watching = handed.filter((entry) => {
 					const result = readReceipt(paths, entry.id)?.result;
 					if (result === "goal-ended") expire(entry.id, entry.actionKind, "goal-ended");
+					if (result === "expired" && entry.actionKind === "budget-audit-opinion") {
+						expire(entry.id, entry.actionKind, "stale");
+						const audit = data.audits?.find((a) => a.auditId === entry.auditId);
+						if (audit?.status === "done") {
+							data.audits = data.audits.map((a) => a === audit ? { ...a, status: "undelivered" } : a);
+							if (audit.triggers?.includes("session-day") && data.sessionDayAuditMs === audit.ms) delete data.sessionDayAuditMs;
+						}
+					}
 					if (result !== undefined && result !== "held") return false;
 					if (now - entry.handedMs <= OUTBOX_TTL_MS) return true;
 					expire(entry.id, entry.actionKind, "expired");
 					return false;
 				});
-				if (kept.length !== outbox.length || watching.length !== handed.length) store.upsertProject({ ...project, data: { ...project.data, outbox: kept, handed: watching }, updatedMs: now });
+				if (kept.length !== outbox.length || watching.length !== handed.length) {
+					data.outbox = kept;
+					data.handed = watching;
+					store.upsertProject({ ...project, data, updatedMs: now });
+					const index = live.findIndex((p) => p.id === project.id);
+					if (index !== -1) live[index] = { ...live[index], data };
+				}
 				// Stamped with this tick's time: the inbox sweeps a file whose createdMs is 5 min old, so a notice retried after a
 				// longer wait would be swept the moment it is written. The id stays the same; only an undelivered attempt is retried.
 				pendingMessages.push(...kept.map((entry) => ({ ...entry.message, createdMs: now })));
@@ -828,8 +844,11 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 				const outbox = project.data?.outbox ?? [];
 				const kept = outbox.filter((entry) => !ids.has(entry.id));
 				if (kept.length === outbox.length) continue;
-				// A goal-bound message is watched until the sensor receipts it: a goal that ends first drops it there (#32).
-				const handed = outbox.filter((entry) => ids.has(entry.id) && goalBound(entry.message)).map((entry) => ({ id: entry.id, actionKind: entry.message.details.actionKind, handedMs: now }));
+				// The sensor can drop goal-bound messages for an ended goal or audit opinions for staleness.
+				const handed = outbox.filter((entry) => ids.has(entry.id) && (goalBound(entry.message) || entry.message?.details?.actionKind === "budget-audit-opinion")).map((entry) => {
+					const { actionKind, auditId } = entry.message.details;
+					return { id: entry.id, actionKind, handedMs: now, auditId };
+				});
 				store.upsertProject({ ...project, data: { ...project.data, outbox: kept, handed: [...(project.data?.handed ?? []), ...handed] }, updatedMs: now });
 			}
 		},

@@ -43,12 +43,20 @@ const TERMINAL_MONITOR_EVENT = "terminal_monitor_state";
 const CONTINUATION_HOLD_EVENT = "continuation_hold_state";
 const GOAL_TIMER_EVENT = "goal_continuation_timer_state";
 const GOAL_SCHEDULED_EVENT = "goal_continuation_scheduled";
-// Budget messages that speak to the goal's ongoing work (src/budget/office.mjs GOAL_BOUND, duplicated on purpose): a
-// nextTurn message waits in senpi for the next prompt, which can come long after the goal ended (#32). The sensor holds
-// it and re-checks the goal file when that prompt's input event fires; an ended goal drops it with a goal-ended receipt.
+// Every budget message (src/act/messages.mjs budgetMessage: self-notice, nextTurn, actionKind budget-*) is held by the
+// sensor, never put in senpi's nextTurn queue (#51): only a prompt drains that queue (agent-session prompt()), and a goal
+// continuation turn starts from a custom message that never does, so during a goal it waited hours for human input. A held
+// message joins the next turn that runs (steer, at its next tool boundary) or the next prompt (nextTurn), whichever is first.
+// Of those, the ones that speak to the goal's ongoing work (src/budget/office.mjs GOAL_BOUND, duplicated on purpose) are
+// re-checked against the goal file on release; an ended goal drops them with a goal-ended receipt (#32).
 const GOAL_BOUND = new Set(["budget-request", "budget-decision"]);
 // src/budget/office.mjs GOAL_TERMINAL plus `missing`, the statuses of a goal that ended (paused or blocked has not).
 const GOAL_ENDED = new Set(["complete", "completed", "replaced", "cleared", "cancelled", "missing"]);
+
+/** `2026-12-07 22:08:58Z`: when a budget message was written, as the session reads it (#51). */
+function utc(ms) {
+	return `${new Date(ms).toISOString().slice(0, 19).replace("T", " ")}Z`;
+}
 
 function kst(ms) {
 	const shifted = new Date(ms + 9 * 3600_000).toISOString();
@@ -150,7 +158,7 @@ export default function omoHealthSensor(pi, options = {}) {
 	let wakeSources = {};
 	let holds = [];
 	let goalWait = { armed: false, kind: null, dueAtMs: null };
-	// Goal-bound budget messages taken from the inbox, waiting for the next prompt (#32). In memory like senpi's own
+	// Budget messages taken from the inbox, waiting for the next turn or prompt (#32, #51). In memory like senpi's own
 	// nextTurn queue they replace; an extension reload hands them to the next sensor through RELOAD_CARRY.
 	let heldForPrompt = [];
 	const resetChannelState = () => {
@@ -283,12 +291,40 @@ export default function omoHealthSensor(pi, options = {}) {
 		// when triggerTurn is not false); otherwise the message's own delivery applies. A scope check never starts a turn.
 		const join = ["steer", "followUp"].includes(message.busyDeliverAs) && !isIdle();
 		const deliverAs = join ? message.busyDeliverAs : ["steer", "followUp", "nextTurn"].includes(message.deliverAs) ? message.deliverAs : "followUp";
-		return pi.sendMessage(payload, { deliverAs, triggerTurn: join || (message.kind === "scope-check" ? false : Boolean(message.triggerTurn)) });
+		return pi.sendMessage(payload, { deliverAs, triggerTurn: join ? true : message.kind === "scope-check" ? false : message.triggerTurn });
 	}
 
 	const receipt = (message, result) => writeJsonAtomic(path.join(dirs.receipts, `${message.id}.json`), { id: message.id, sessionId, deliveredMs: now(), kind: message.kind, result });
 
-	const goalBound = (message) => message.kind === "self-notice" && message.deliverAs === "nextTurn" && GOAL_BOUND.has(message.details?.actionKind);
+	const budgetHeld = (message) => message.kind === "self-notice" && message.deliverAs === "nextTurn" && String(message.details?.actionKind ?? "").startsWith("budget-");
+	const goalBound = (message) => budgetHeld(message) && GOAL_BOUND.has(message.details.actionKind);
+
+	/** Stamp the composition time (createdMs is restamped on inbox retries) and refresh an estimate request's spend. */
+	async function prepareHeld(message) {
+		const written = Number.isFinite(message.details?.writtenMs) ? message.details.writtenMs : message.createdMs;
+		if (!Number.isFinite(written)) return message;
+		const released = now();
+		const late = released - written;
+		const ago = late < 3600_000 ? `${Math.round(late / 60_000)} min` : `${(late / 3600_000).toFixed(1)} h`;
+		const stamp = `written ${utc(written)}${late >= 60_000 ? `, delivered ${ago} later` : ""}`;
+		if (message.details?.actionKind === "budget-request") {
+			// The office publishes the same inclusive project spend it uses to evaluate estimates.
+			const snapshot = await readJson(path.join(home, "budget", "snapshot.json"));
+			if (Number.isFinite(snapshot?.updatedMs) && snapshot.updatedMs > written && Array.isArray(snapshot.projects)) {
+				const row = snapshot.projects.find((p) => p?.id === message.details.projectId);
+				if (row && [row.spentUsd, row.mainUsd, row.childUsd].every(Number.isFinite)) {
+					const usd = (n) => `$${n.toFixed(2)}`;
+					// Replace only the spend clause of composeBudgetRequest; the reference and treasury stay as written.
+					const content = message.content.replace(/" has spent \$[\d.-]+ \(main \$[\d.-]+, subagents \$[\d.-]+\)(?= and needs your estimate;)/,
+						() => `" has spent ${usd(row.spentUsd)} (main ${usd(row.mainUsd)}, subagents ${usd(row.childUsd)})`);
+					if (content !== message.content || row.spentUsd === message.details.spendUsd) {
+						return { ...message, content: `[${stamp}; spend as of ${utc(snapshot.updatedMs)}, other figures as written]\n${content}`, details: { ...message.details, spendUsd: row.spentUsd } };
+					}
+				}
+			}
+		}
+		return { ...message, content: `[${stamp}${late >= 60_000 ? "; its figures are as of then" : ""}]\n${message.content}` };
+	}
 
 	/** The goal the message was written for is still this session's goal and has not ended. Unverifiable reads as live. */
 	async function goalLive(message) {
@@ -314,21 +350,38 @@ export default function omoHealthSensor(pi, options = {}) {
 		return !GOAL_ENDED.has(status) && goal.completedAt == null;
 	}
 
-	/**
-	 * The input event of a prompt that starts a turn: a held message joins that turn (nextTurn) only if its goal is live.
-	 * The one place the sensor awaits inside an event hook: senpi drains the nextTurn queue right after the input handlers,
-	 * so the send must land first. It costs one goal-file read, and only while a message is held. A message leaves the
-	 * list once it is sent or dropped, so a failure keeps the rest for the next prompt.
-	 */
-	const releaseHeld = safe("release", async () => {
-		while (heldForPrompt.length) {
+	/** What a held message gets on release: another session, past its expiry (#51), its goal ended (#32), or shown. */
+	async function heldResult(message) {
+		if (message.sessionId !== sessionId) return "session-changed";
+		if (Number.isFinite(message.details?.expiresMs) && message.details.expiresMs < now()) return "expired";
+		if (goalBound(message) && !(await goalLive(message))) return "goal-ended";
+		return "delivered";
+	}
+
+	/** A message leaves the list once it is sent or dropped, so a failure keeps the rest for the next release. */
+	async function releaseEach(send, stillRunning = () => true) {
+		while (heldForPrompt.length && stillRunning()) {
 			const message = heldForPrompt[0];
-			const result = message.sessionId !== sessionId ? "session-changed" : (await goalLive(message)) ? "delivered" : "goal-ended";
-			if (result === "delivered") await deliver(message);
+			const result = await heldResult(message);
+			if (result === "delivered") await send(await prepareHeld(message));
 			heldForPrompt.shift();
 			await receipt(message, result);
 		}
-	});
+	}
+
+	/**
+	 * The input event of a prompt that starts a turn: held messages join that turn (nextTurn).
+	 * The one place the sensor awaits inside an event hook: senpi drains the nextTurn queue right after the input handlers,
+	 * so the send must land first. It costs one goal-file read per goal-bound message, and only while a message is held.
+	 */
+	const releaseHeld = safe("release", () => releaseEach((message) => deliver(message)));
+
+	/**
+	 * A turn is running (a goal continuation, a wake): held messages join it as steer, taken at its next tool boundary (#51).
+	 * With triggerTurn unset, senpi steers while running and only appends if the turn ends during the send.
+	 * Same job name as releaseHeld, so the two never run at once.
+	 */
+	const joinHeld = safe("release", () => releaseEach((message) => deliver({ ...message, busyDeliverAs: undefined, deliverAs: "steer", triggerTurn: undefined }), () => !isIdle()));
 
 	const inbox = safe("inbox", async () => {
 		if (await refreshStopped()) return;
@@ -370,11 +423,12 @@ export default function omoHealthSensor(pi, options = {}) {
 				} else {
 					void deliver({ ...message, deliverAs: "followUp", triggerTurn: true });
 				}
-			} else if (goalBound(message)) {
-				if (await goalLive(message)) {
+			} else if (budgetHeld(message)) {
+				if (goalBound(message) && !(await goalLive(message))) result = "goal-ended";
+				else {
 					heldForPrompt.push(message);
 					result = "held";
-				} else result = "goal-ended";
+				}
 			} else if (MESSAGE_KINDS.has(message.kind)) {
 				void deliver(message);
 			} else {
@@ -383,6 +437,8 @@ export default function omoHealthSensor(pi, options = {}) {
 			await receipt(message, result);
 			await fs.rm(file, { force: true });
 		}
+		// A turn running now (a goal continuation takes no prompt) takes what is held; an idle session keeps it for the next one.
+		if (heldForPrompt.length && !isIdle()) await joinHeld();
 	});
 
 	async function footerText() {
@@ -636,7 +692,11 @@ export default function omoHealthSensor(pi, options = {}) {
 		pi.on(event, async (_event, nextCtx) => {
 			capture(nextCtx);
 			touch();
-			if (event === "agent_start") lastAgentStartAt = lastEventAt;
+			if (event === "agent_start") {
+				lastAgentStartAt = lastEventAt;
+				// A goal continuation starts its turn without an input event (#51); the join does not block the turn.
+				if (heldForPrompt.length) void joinHeld();
+			}
 		});
 	}
 	if (!options.setupOnly) pi.on("tool_execution_start", async (_event, nextCtx) => {

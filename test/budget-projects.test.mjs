@@ -122,7 +122,7 @@ test("rule 2: a tracking project is asked at $10 inclusive spend, never at $9.99
 	assert.ok(request, "one budget-request");
 	assert.equal(request.data.projectId, "p1");
 	assert.equal(request.data.sessionId, "sess-root");
-	assert.equal(request.data.spentAtEstimateUsd, 10);
+	assert.equal(request.data.spentUsd, 10);
 
 	const again = evaluate({ project: high.project, goal: ACTIVE_GOAL, spend: 11, now: NOW + MIN, cfg: CFG });
 	assert.deepEqual(again.actions, [], "one request per project");
@@ -238,6 +238,22 @@ test("rule 3: an estimate that does not fit capacity is denied by rule and retur
 	assert.equal(decisions[0].data.reason, "insufficient-capacity");
 	assert.equal(decisions[0].data.resetAtMs, NOW + DAY);
 	assert.equal(decisions[0].data.approvedUsd, 10, "the implicit allowance stays in force");
+});
+
+test("#51: a late estimate is denied when current spend plus remaining work exceeds capacity", () => {
+	const asked = evaluate({ project: project(), goal: ACTIVE_GOAL, spend: 10.26, now: NOW, cfg: CFG });
+	assert.equal(messages(asked.actions, "budget-request")[0].data.spentUsd, 10.26);
+	const result = evaluate({
+		project: asked.project, goal: ACTIVE_GOAL, spend: 382.65,
+		blocks: [estimateBlock({ p10: 3, p50: 4, p90: 4 })],
+		capacity: (reserveUsd) => capacity({ fits: reserveUsd <= 20 })(),
+		now: NOW + 8.5 * HOUR, cfg: CFG,
+	});
+	assert.equal(messages(result.actions, "budget-decision")[0].data.reason, "insufficient-capacity");
+	assert.equal(result.project.data.approvals.length, 0);
+	assert.equal(result.project.data.estimates[0].adjusted.reserveUsd.toFixed(2), "386.65");
+	const denied = result.actions.find((action) => action.type === "event" && action.kind === "denied");
+	assert.equal(denied.data.increaseUsd.toFixed(2), "376.65");
 });
 
 test("rule 7: a pending project with an approved budget still gets its 80 and 100 checkpoints", () => {

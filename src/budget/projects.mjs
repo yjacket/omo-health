@@ -261,6 +261,7 @@ function applyBlock(ctx) {
 	}
 
 	const value = validation.value;
+	// A held request's spend may predate the answer. Capacity and the verdict both use the ledger at evaluation.
 	const adjusted = adjust(value, ref, ctx.spentUsd);
 
 	if (block.kind === "estimate") {
@@ -494,7 +495,6 @@ export function evaluate({
 			projectId: next.id,
 			revision: next.revision,
 			spentUsd,
-			spentAtEstimateUsd: spentUsd,
 			estimateAfterUsd,
 			ref,
 			treasury,

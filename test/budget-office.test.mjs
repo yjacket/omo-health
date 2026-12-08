@@ -843,6 +843,65 @@ test("(r5) a ladder audit that ends without an opinion leaves its tier open: one
 	assert.deepEqual(audits.map((a) => [a.tier, a.status]), Array.from({ length: LADDER_ATTEMPTS }, () => [1, "timeout"]), "every attempt is the tier-1 ladder audit");
 });
 
+for (const kind of ["budget-ladder", "session-day"]) {
+	test(`#51: a stale ${kind} opinion is recorded and a fresh audit waits for minGapMs`, (t) => {
+		const c = setup(t);
+		const pid = `${c.sid}:g1`;
+		if (kind === "budget-ladder") reviewLoop(c);
+		else {
+			c.writeGoal({ id: "g1", objective: "long running lane", createdAt: secs(T0 - 20 * HOUR) });
+			writeJsonl(c.file, [E.header(c.sid, c.cwd, T0 - 20 * HOUR), spendEntry(T0 - 2 * HOUR, 150)]);
+		}
+		Object.assign(c.config.budget.audit, { minGapMs: 3 * HOUR, perProjectDay: 2, perDay: 2 });
+		const job = { status: "running" };
+		const runner = createFakeRunner({ outcomes: { "budget-audit": job } });
+		const office = c.office({ runner });
+		ticks(office, c, 2);
+		const first = c.store.getProject(pid).data.audits[0];
+		assert.equal(first.kind, kind);
+		job.status = "done";
+		job.result = { opinionText: JSON.stringify({
+			v: 2, auditId: first.auditId, projectId: pid, assessment: "insufficient-evidence",
+			confidence: 0.5, criteriaStatus: "unknown", situation: "The goal is still active.",
+			criteria: [], counterevidence: "", decides: [{ who: "agent", what: "Which evidence to collect." }], findings: [],
+			advice: "Collect current test results before drawing a conclusion about the remaining work.",
+			allocationOpinion: { assessment: "revise", reason: "Wait for current results." },
+		}) };
+		const message = ticks(office, c, 1).messages.find((m) => m.details.actionKind === "budget-audit-opinion");
+		assert.equal(message.details.auditId, first.auditId);
+		office.delivered([{ messageId: message.id, delivered: true }]);
+		const receipt = (result) => {
+			fs.mkdirSync(c.paths.health.receiptsDir, { recursive: true });
+			fs.writeFileSync(path.join(c.paths.health.receiptsDir, `${message.id}.json`), JSON.stringify({ id: message.id, result }));
+		};
+		const staleEvents = () => c.store.events({ projectId: pid }).filter((event) => event.kind === "message-expired");
+		receipt("held");
+		ticks(office, c, 1);
+		assert.deepEqual(staleEvents(), []);
+		c.clock.advance(message.details.expiresMs + 1 - c.clock.now());
+		receipt("expired");
+		const observed = ticks(office, c, 1);
+		assert.deepEqual(staleEvents().map((e) => e.data), [{ messageId: message.id, actionKind: "budget-audit-opinion", reason: "stale" }]);
+		assert.equal(observed.snapshot.projects.find((p) => p.id === pid).lastAudit.status, "undelivered");
+		const data = c.store.getProject(pid).data;
+		assert.equal(data.audits[0].status, "undelivered");
+		assert.equal(data.sessionDayAuditMs, undefined);
+		assert.deepEqual(data.handed, []);
+		ticks(office, c, 1);
+		assert.equal(runner.starts.length, 1, "an expired delivery does not bypass the retry gap");
+
+		c.clock.advance(first.ms + c.config.budget.audit.minGapMs - c.clock.now());
+		appendJsonl(c.file, [spendEntry(c.clock.now(), 5)]);
+		job.status = "running";
+		ticks(office, c, 1);
+		assert.equal(runner.starts.length, 2);
+		const replacement = c.store.getProject(pid).data.audits.at(-1);
+		assert.notEqual(replacement.auditId, first.auditId);
+		assert.deepEqual([replacement.kind, replacement.tier, replacement.spentUsd], [kind, first.tier, first.spentUsd + 5]);
+		assert.equal(staleEvents().length, 1, "the receipt is consumed once");
+	});
+}
+
 test("(r6) the owner call is answered once the session records the owner's answer to a question; other messages leave it open (#24)", (t) => {
 	const c = setup(t);
 	const pid = `${c.sid}:g1`;

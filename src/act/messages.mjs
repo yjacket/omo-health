@@ -617,7 +617,10 @@ function budgetCount(value) {
 	return Number.isFinite(n) ? String(Math.round(n * 10) / 10) : "?";
 }
 
-/** One common shape: `self-notice`, next turn, no wake-up, redacted, capped at 1600 characters (an audit opinion: one page). */
+/**
+ * One common shape: `self-notice`, next turn, no wake-up, redacted, capped at 1600 characters (an audit opinion: one page).
+ * writtenMs is the composition time the sensor states on delivery (#51); createdMs is restamped when the office retries.
+ */
 function budgetMessage({ sessionId, now, actionKind, content, details, cap = BUDGET_CHARS }) {
 	return base({
 		kind: "self-notice",
@@ -626,7 +629,7 @@ function budgetMessage({ sessionId, now, actionKind, content, details, cap = BUD
 		deliverAs: "nextTurn",
 		triggerTurn: false,
 		content: truncate(redact(content), cap),
-		details: { actionKind, ...details },
+		details: { actionKind, writtenMs: now, ...details },
 	});
 }
 
@@ -780,6 +783,12 @@ const AUDIT_OPINION_TAIL = "This is an audit opinion, not an instruction; you de
 /** One page: the whole audit opinion fits, so the agent reads the reasoning and the counterevidence, not a summary. */
 export const AUDIT_OPINION_CHARS = 4000;
 
+/**
+ * An opinion judges the work recorded when the audit looked; an hour later the session has moved on, so an opinion not yet
+ * shown by then is dropped (receipt expired) rather than read as current (#51).
+ */
+export const AUDIT_OPINION_TTL_MS = 3600_000;
+
 /** Why this tier of the ladder looked: spend against the approved budget, or review rounds where there is none. */
 function ladderText(ladder) {
 	if (!ladder || !Number.isFinite(ladder.tier)) return "";
@@ -794,7 +803,7 @@ function ladderText(ladder) {
  * IS-8: the auditor's one-page opinion (C-audit v2), delivered as an opinion the session may weigh. Never an instruction:
  * it names who decides each point (an agent-added criterion the agent, an owner-given one the owner).
  */
-export function composeAuditOpinion({ sessionId, now, projectId, revision = 0, auditId = null, objective = "", opinion = {}, model = null, ladder = null }) {
+export function composeAuditOpinion({ sessionId, now, projectId, revision = 0, auditId = null, objective = "", opinion = {}, model = null, ladder = null, spentUsd = null }) {
 	const assessment = opinion.assessment ?? "insufficient-evidence";
 	const verdict = AUDIT_OPINION_TEXT[assessment] ?? AUDIT_OPINION_TEXT["insufficient-evidence"];
 	const confidenceText = Number.isFinite(Number(opinion.confidence)) ? `, confidence ${Number(opinion.confidence).toFixed(2)}` : "";
@@ -806,7 +815,7 @@ export function composeAuditOpinion({ sessionId, now, projectId, revision = 0, a
 	const one = (label, text, max) => (text ? ["", part([`${label}: ${text}`], max)] : []);
 	const body = [
 		part([`${BUDGET_PREFIX} Review opinion for project "${projectId}" (revision ${revision}, "${truncate(objective, 120)}"): ${assessment}${confidenceText}. The auditor found ${verdict}`], 420),
-		part([`Auditor: ${model ?? "unknown model"}${ladderText(ladder)}.`], 220),
+		part([`Auditor: ${model ?? "unknown model"}${ladderText(ladder)}.${Number.isFinite(spentUsd) ? ` The goal had spent ${budgetUsd(spentUsd)} when the audit looked.` : ""}`], 260),
 		...one("Situation", opinion.situation, 400),
 		...list("Criteria:", (opinion.criteria ?? []).map((c) => `- [${c.origin ?? "unknown"}-given, ${c.status ?? "unknown"}] ${c.criterion}: ${c.judgment}`), 950),
 		...list("Findings:", (opinion.findings ?? []).map((f) => `- ${f.pattern ?? "other"}: ${f.explanation ?? ""} Evidence: ${f.evidence ?? ""}`), 650),
@@ -816,7 +825,7 @@ export function composeAuditOpinion({ sessionId, now, projectId, revision = 0, a
 	].join("\n");
 	// The contract sentence is appended after the cap, so a long opinion can never lose it.
 	const content = `${truncate(body, AUDIT_OPINION_CHARS - AUDIT_OPINION_TAIL.length - 1)}\n${AUDIT_OPINION_TAIL}`;
-	return budgetMessage({ sessionId, now, actionKind: "budget-audit-opinion", content, cap: AUDIT_OPINION_CHARS, details: { projectId, revision, auditId, assessment, tier: ladder?.tier ?? null } });
+	return budgetMessage({ sessionId, now, actionKind: "budget-audit-opinion", content, cap: AUDIT_OPINION_CHARS, details: { projectId, revision, auditId, assessment, tier: ladder?.tier ?? null, spentUsd: Number.isFinite(spentUsd) ? spentUsd : null, expiresMs: now + AUDIT_OPINION_TTL_MS } });
 }
 
 /**
