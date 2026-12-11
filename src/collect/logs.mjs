@@ -87,6 +87,10 @@ export const KNOWN_EVENTS = {
 		// senpi 2026.12.5 (omo 5.1.99), warn: a notice delivery (admitExternalMessage deliverAs "notice", written without a
 		// turn) failed to write its entry into the session (agent-session external admission note, senpi#8055).
 		"external_notice_write_failed",
+		// senpi 2026.12.9 (omo 5.1.106), warn: the run settle waited 10 s on tool-call work that was still pending and went
+		// on without it, or the project-trust refresh at a turn start failed (agent-session settle and turn_start paths).
+		"tool_call_work_settle_timed_out",
+		"project_trust_refresh_failed",
 	]),
 	"fallback.log": new Set([
 		"cooldown_noted",
