@@ -81,6 +81,18 @@ test("laneModels returns the logged-in rungs of the lane in order, and nothing f
 	assert.deepEqual(laneModels(paths, "deep-low"), []);
 });
 
+test("a deep-low or deep-high lane reads deep after omo 5.1.108 migrated omo.jsonc, and its own key while it is still there", () => {
+	const { paths, config } = sandbox();
+	fs.writeFileSync(paths.authFile, JSON.stringify({ a: {}, b: {} }));
+	fs.writeFileSync(paths.omoJsonc, `{ "[native]": { "categories": { "deep": { "models": ["a/deep-1"] } } } }`);
+	assert.deepEqual(laneModels(paths, "deep-low"), ["a/deep-1"]);
+	assert.deepEqual(laneModels(paths, "deep-high"), ["a/deep-1"]);
+	assert.equal(resolveLaneModel(paths, config.analyst.lane, config), "a/deep-1");
+	fs.writeFileSync(paths.omoJsonc, `{ "[native]": { "categories": { "deep-low": { "models": ["b/low-1"] }, "deep": { "models": ["a/deep-1"] } } } }`);
+	assert.deepEqual(laneModels(paths, "deep-low"), ["b/low-1"]);
+	assert.deepEqual(laneModels(paths, "quick"), []);
+});
+
 test("modelName drops the provider path and level; modelFamily is its first dash segment, lowercased", () => {
 	assert.equal(modelName("opengateway/anthropic/claude-opus-5-5:max"), "claude-opus-5-5");
 	assert.equal(modelName("gpt-5"), "gpt-5");
