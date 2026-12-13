@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- omo 5.1.108 merges the `deep-low` and `deep-high` categories into `deep`. The analyst lane and the audit chain read their own key when the config still has it and `deep` when it does not, so configs from omo 5.1.107 and earlier keep working. The new session-log warning `dispose_listener_failed` is a known event. (#58)
 - The owner's original request reaches alignment and the budget audit. (#53)
   - A skill invocation (a message with a closed `<skill-instruction>` block) records its closed `<user-request>` body, not the skill text before it (alignment ledger `firstRequest`, D15 requests, audit request evidence). A message that only mentions the tags is kept whole.
   - The audit bundle quotes the owner's requests sent in the 7 days before the goal was set and the owner's ask the ulw-loop `brief.md` labels (`Owner's words:`, `User request:`, `사용자 요청 원문:` at the start of a line, or a heading with that name; quotes only when the label is followed by quotes; 3,000 characters, redacted); criterion origin counts both as owner requests. Requests no goal held are kept for every session but only the first 2 and last 2 per session (4,000 characters each), and expire after 7 days.
