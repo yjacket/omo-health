@@ -91,6 +91,9 @@ export const KNOWN_EVENTS = {
 		// on without it, or the project-trust refresh at a turn start failed (agent-session settle and turn_start paths).
 		"tool_call_work_settle_timed_out",
 		"project_trust_refresh_failed",
+		// senpi 2026.12.12 (omo 5.1.108), warn: a listener registered with AgentSession.onDispose threw while the session
+		// was being disposed; the remaining listeners still run (agent-session dispose, senpi#8522).
+		"dispose_listener_failed",
 	]),
 	"fallback.log": new Set([
 		"cooldown_noted",
