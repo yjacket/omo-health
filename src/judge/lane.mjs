@@ -28,11 +28,20 @@ export function loggedInProviders(authFile) {
 	}
 }
 
+/**
+ * omo 5.1.108 folds the categories deep-low and deep-high into one `deep` (oh-my-openagent#16627), and its startup
+ * migration rewrites omo.jsonc to match. A lane still named by its old name reads `deep` once its own key is gone; an
+ * omo.jsonc that still has the old key (omo 5.1.107 and older) keeps it.
+ */
+const RENAMED_LANES = Object.freeze({ "deep-low": "deep", "deep-high": "deep" });
+
 /** The lane's models as omo.jsonc lists them, logged in or not. An unreadable or unparsable omo.jsonc is an empty lane. */
 export function laneConfigModels(paths, lane) {
 	let models;
 	try {
-		models = parseJsonc(fs.readFileSync(paths.omoJsonc, "utf8"))?.["[native]"]?.categories?.[lane]?.models;
+		const categories = parseJsonc(fs.readFileSync(paths.omoJsonc, "utf8"))?.["[native]"]?.categories;
+		models = categories?.[lane]?.models;
+		if (models === undefined && Object.hasOwn(RENAMED_LANES, lane)) models = categories?.[RENAMED_LANES[lane]]?.models;
 	} catch {
 		return [];
 	}

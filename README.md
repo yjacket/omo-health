@@ -256,7 +256,7 @@ D4는 두 가지는 사람과 세션에도 알립니다. 캐시가 식기 전(�
 omo -p --no-session -ne -ns -nc --no-tools --model <모델> --session-id <id> "<지시>" @jobs/<작업 id>/bundle.md
 ```
 
-- 모델: omo.jsonc `"[native]".categories.<analyst.lane>.models`(기본 `deep-low`)에서 이 PC가 로그인한 공급자의 첫 모델. 없으면 `analyst.fallbackModel`. `auth.json`은 키(공급자 이름)만 읽습니다.
+- 모델: omo.jsonc `"[native]".categories.<analyst.lane>.models`(기본 `deep-low`)에서 이 PC가 로그인한 공급자의 첫 모델. omo 5.1.108부터는 deep-low·deep-high가 `deep` 하나로 합쳐져, 설정에 그 키가 없으면 `deep`을 읽습니다(감사 체인의 deep-high도 같음). 없으면 `analyst.fallbackModel`. `auth.json`은 키(공급자 이름)만 읽습니다.
 - 증거는 가린 묶음 파일(`bundle.md`)로만 붙이고 명령줄에 넣지 않습니다. 묶음에는 대상 세션의 최근 eval 로그(1시간 안에 쓴 것 최대 3개, 각 끝 4096바이트, `evalLogs.*`, 비밀처럼 보이는 줄은 뺌), 감지가 묻는 질문, 살아 있는 작업, 목표 정렬 기록이 들어갑니다. D15와 D21 판정은 세션마다 따로 받고 다른 세션에 다시 쓰지 않습니다. 도구, 세션 파일, 확장, 스킬, 컨텍스트 파일 없이 돌고, 이 플래그가 빠지면 실행하지 않습니다.
 - 실행 파일은 `analyst.command`(기본 `omo`)이고 `OMO_HEALTH_OMO`로 바꿀 수 있습니다. 작업은 `~/.omo-health/jobs/<작업 id>/`에 남아 감시기가 다시 떠도 이어서 확인합니다.
 - 답은 JSON 하나입니다: 판정(`stuck`, `progressing`, `unrecoverable`), 원인(`wrong-command`, `blocked-input`, `runaway`, `external-wait`, `unknown`), 확신도, 근거, 진단, 원리(`mechanism`: 명령이나 프로그램이 실제로 무엇을 했고 왜 막혔는지), 회피(`avoid`: 다음에 대신 할 일), 조언. `stuck`, `unrecoverable` 답에 원리나 회피가 없거나 20자보다 짧으면 쓸 수 없는 답으로 칩니다. 확신도가 `analyst.actConfidence`(0.8) 미만인 멈춤은 확인 요청으로 바뀝니다.
