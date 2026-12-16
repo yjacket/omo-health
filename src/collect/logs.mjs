@@ -97,6 +97,9 @@ export const KNOWN_EVENTS = {
 		// senpi 2026.12.15-4 (omo 5.1.130), info: a forced first-turn todo prompt ended with text only although tools were
 		// offered; records the offered tool count (todo extension message_end, oh-my-openagent#14017).
 		"todo_first_turn_text_only",
+		// senpi 2026.12.16-5 (omo 5.1.135), info: a required compaction that an internal state change cancelled runs again
+		// instead of refusing input; records the reason and rerun count (agent-session compaction, senpi#8811).
+		"compaction_rerun_after_invalidation",
 	]),
 	"fallback.log": new Set([
 		"cooldown_noted",
