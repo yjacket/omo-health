@@ -236,6 +236,7 @@ test("senpi 2026.10.x log events (omo 5.1.44-5.1.51) are known by default", () =
 		["warn", "tool_call_work_settle_timed_out"],
 		["warn", "project_trust_refresh_failed"],
 		["warn", "dispose_listener_failed"],
+		["info", "todo_first_turn_text_only"],
 	]);
 	write("fallback.log", [
 		["info", "refusal_pin_released"],
@@ -244,6 +245,7 @@ test("senpi 2026.10.x log events (omo 5.1.44-5.1.51) are known by default", () =
 		["warn", "queued_lines_dropped"],
 		["warn", "retire_generations_failed"],
 		["warn", "usage_accounts_unread"],
+		["warn", "no_fallback_for_limit"],
 	]);
 	write("config-reload.log", [
 		["warn", "registration_rejected"],

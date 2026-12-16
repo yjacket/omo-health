@@ -94,6 +94,9 @@ export const KNOWN_EVENTS = {
 		// senpi 2026.12.12 (omo 5.1.108), warn: a listener registered with AgentSession.onDispose threw while the session
 		// was being disposed; the remaining listeners still run (agent-session dispose, senpi#8522).
 		"dispose_listener_failed",
+		// senpi 2026.12.15-4 (omo 5.1.130), info: a forced first-turn todo prompt ended with text only although tools were
+		// offered; records the offered tool count (todo extension message_end, oh-my-openagent#14017).
+		"todo_first_turn_text_only",
 	]),
 	"fallback.log": new Set([
 		"cooldown_noted",
@@ -121,6 +124,9 @@ export const KNOWN_EVENTS = {
 		// releasing a usage-limit hold could not be read, so the unfiltered usage was used (agent-session.js
 		// _usageOfSelectableAccounts, senpi#6536).
 		"usage_accounts_unread",
+		// senpi 2026.12.15-4 (omo 5.1.130), warn: a usage limit ended the turn on a model that no fallback chain governs, so
+		// no fallback was tried (RetryFallbackController.noteUnavailable beside the retry_fallback_unavailable event, senpi#8758).
+		"no_fallback_for_limit",
 	]),
 	"config-reload.log": new Set([
 		"reload_deferred",
