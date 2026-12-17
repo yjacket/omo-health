@@ -499,19 +499,25 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 			// outlier) still asks for one at the current tier. Triggers are recorded for the dashboard, they start nothing.
 			const step = ladder(ind, auditCfg);
 			const tiers = ladderState(next.data.audits ?? []);
-			// Past the last tier (4) the auditor still looks, at tier 3's effort, before anyone is called: only its opinion may
-			// call the owner, never spend or rounds alone.
-			const auditTier = Math.min(step.tier, 3);
-			const ladderDue = auditTier >= 1 && auditTier > tiers.spent;
+			// Past the last tier (4) the auditor still looks, at tier 3's effort, before anyone is called: only the opinion of
+			// that tier-4 audit may call the owner, never spend, rounds or an earlier tier's opinion.
+			const lastTop = (next.data.audits ?? []).findLast((a) => a.tier === 4 && a.opinion) ?? null;
+			// A tier-4 opinion that called no one holds until the work doubles past it (the ratio on a budget, else the rounds):
+			// then the auditor looks again, so a runaway that starts after a justified opinion is still caught.
+			const doubled = (value, at) => Number.isFinite(value) && (!Number.isFinite(at) || value >= 2 * at);
+			const topAgain = step.tier === 4 && lastTop !== null && lastTop.opinion.assessment !== "waste-likely" && !finite(next.data.ownerCalledMs)
+				&& (step.basis === "budget" ? doubled(step.ratio, lastTop.ladder?.ratio) : doubled(step.rounds, lastTop.ladder?.rounds));
+			const ladderDue = step.tier >= 1 && (step.tier > tiers.spent || topAgain);
 			// A retry of a tier whose audit ended without an opinion is no new evidence: it waits out minGapMs.
-			const ladderRetry = ladderDue && (tiers.failed.get(auditTier) ?? 0) > 0;
+			const ladderRetry = ladderDue && (tiers.failed.get(step.tier) ?? 0) > 0;
 			// A session tree past the investigate threshold gets one audit per 24 h through the same path (#33).
 			const sessionDayDue = crossedBySession.has(project.sessionId) && !(finite(next.data.sessionDayAuditMs) && now - next.data.sessionDayAuditMs < DAY);
 			const ruleReasons = [...out.actions.filter((a) => a.type === "audit").flatMap((a) => a.reasons), ...(sessionDayDue ? ["session-day"] : [])];
 			const reasons = [...(ladderDue ? [`ladder-${step.basis}`] : []), ...ruleReasons];
-			// The effort of this audit; only a ladder audit spends its tier (a rule audit below 1x leaves tier 1 for 1x).
-			const tier = Math.max(1, auditTier);
-			const ladderOf = () => (ladderDue ? { ...step, tier: auditTier } : { tier, basis: "rule", reasons: ruleReasons, ratio: step.ratio, rounds: step.rounds });
+			// The effort of this audit (tier 4 looks at tier 3's); only a ladder audit spends its tier (a rule audit below 1x
+			// leaves tier 1 for 1x).
+			const tier = Math.max(1, Math.min(step.tier, 3));
+			const ladderOf = () => (ladderDue ? { ...step } : { tier, basis: "rule", reasons: ruleReasons, ratio: step.ratio, rounds: step.rounds });
 
 			if (shadow) {
 				for (const action of out.actions) {
@@ -608,9 +614,10 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 				if (reasons.length) skipInactiveAudit(project.id);
 				if (digesting) next.data.audits = audits.map((a) => (a === digesting ? { ...a, status: "cancelled", reason: "goal-not-active", endedMs: now } : a));
 			} else if (auditCfg.enabled && next.status !== "closed" && !registered.has(project.id)) {
-				// Past the last tier, once the latest review opinion judged the work waste-likely (spinning), the owner decides:
-				// the session is asked, once, to put the question to them. A justified opinion, or none yet, calls no one.
-				const latest = audits.findLast((a) => a.opinion)?.opinion ?? null;
+				// Past the last tier, once the tier-4 audit's opinion judged the work waste-likely (spinning), the owner decides:
+				// the session is asked, once, to put the question to them. A justified opinion, an earlier tier's opinion, or none
+				// yet, calls no one.
+				const latest = lastTop?.opinion ?? null;
 				if (step.tier === 4 && latest?.assessment === "waste-likely" && !finite(next.data.ownerCalledMs)) {
 					next.data.ownerCalledMs = now;
 					next.data.ownerCall = { ms: now, basis: step.basis, ratio: step.ratio, rounds: step.rounds };
@@ -649,7 +656,7 @@ export function createBudgetOffice({ paths, db, clock, config, runner, loggedInP
 					if (allowed.allowed && model) {
 						const audit = {
 							auditId: `budget-${createHash("sha256").update(project.id).digest("hex").slice(0, 10)}-${now}`,
-							ms: now, status: "digesting", model, lane: choice.lane, kind, step: auditor.step, tier: ladderDue ? auditTier : null, ladder: ladderOf(), triggers: reasons,
+							ms: now, status: "digesting", model, lane: choice.lane, kind, step: auditor.step, tier: ladderDue ? step.tier : null, ladder: ladderOf(), triggers: reasons,
 							costUsd: null, costStatus: null, spentUsd: projectSpend.costUsd, roundsCount: rounds.length,
 						};
 						const digestModel = laneModels(paths, auditCfg.digestLane)[0] ?? null;
@@ -886,7 +893,7 @@ function composeMessage(action, project, spend, now) {
 			return composeBudgetCheckpoint({ ...common, revision: d.revision ?? project.revision, checkpoint: d.percent, spentUsd: d.spentUsd, approvedUsd: d.approvedUsd, mainUsd: spend.mainUsd, childUsd: spend.childUsd });
 		default: {
 			const pending = project.data.pending;
-			// A rule denial states its reason and, when a window binds, when the request may be tried again.
+			// A rule denial states its reason; the work goes on (the reset time stays on the decision event for the dashboard).
 			return composeBudgetDecision({
 				...common,
 				revision: d.revision ?? project.revision,
@@ -897,7 +904,6 @@ function composeMessage(action, project, spend, now) {
 				windows: d.perWindow ?? [],
 				denied: d.status === "denied",
 				reason: typeof d.reason === "string" && d.reason ? d.reason : null,
-				resetAtMs: finite(d.resetAtMs) ? d.resetAtMs : null,
 				staged: d.staged === true,
 				nextCheckpoint: d.nextCheckpoint ?? null,
 			});

@@ -733,7 +733,7 @@ const BUDGET_DECISION_TEXT = {
 };
 
 /** Rules 3-6: the decision on an estimate or change request (approved or kept), staged when only one stage is funded. */
-export function composeBudgetDecision({ sessionId, now, projectId, revision = 0, objective = "", decision = "approved", approvedUsd = 0, increaseUsd = 0, basis = "", windows = [], denied = false, reason = null, resetAtMs = null, staged = false, nextCheckpoint = null }) {
+export function composeBudgetDecision({ sessionId, now, projectId, revision = 0, objective = "", decision = "approved", approvedUsd = 0, increaseUsd = 0, basis = "", windows = [], denied = false, reason = null, staged = false, nextCheckpoint = null }) {
 	// Only the treasury rules decide (structure A): a decision is approved or denied, by rule. `denied` stays the record's
 	// kind for the dashboard; the session reads that the budget is kept and the work goes on.
 	const kind = denied || decision === "denied" ? "denied" : "approved";
@@ -749,7 +749,7 @@ export function composeBudgetDecision({ sessionId, now, projectId, revision = 0,
 		...(basis ? [`- basis: ${truncate(String(basis), 200)}`] : []),
 		...(windowLine ? [`- windows: ${windowLine}`] : []),
 	].join("\n");
-	return budgetMessage({ sessionId, now, actionKind: "budget-decision", content, details: { projectId, revision, decision: kind, approvedUsd, increaseUsd, by: "rule", reason: reason ?? null, resetAtMs: Number.isFinite(resetAtMs) ? resetAtMs : null, staged: a.staged, nextCheckpoint: a.nextCheckpoint } });
+	return budgetMessage({ sessionId, now, actionKind: "budget-decision", content, details: { projectId, revision, decision: kind, approvedUsd, increaseUsd, by: "rule", reason: reason ?? null, staged: a.staged, nextCheckpoint: a.nextCheckpoint } });
 }
 
 /** Rule 7: the 80% / 100% checkpoint, once per revision. Records overdraw; never stops the work. */
@@ -798,7 +798,7 @@ function ladderText(ladder) {
 	const why = ladder.basis === "budget" && Number.isFinite(ladder.ratio)
 		? `spend is ${ladder.ratio.toFixed(1)}x the approved budget`
 		: `${ladder.rounds ?? "?"} review rounds`;
-	return ` (review tier ${ladder.tier} of 3: ${why})`;
+	return ladder.tier > 3 ? ` (past the last review tier, at tier-3 effort: ${why})` : ` (review tier ${ladder.tier} of 3: ${why})`;
 }
 
 /**

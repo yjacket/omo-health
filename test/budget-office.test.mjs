@@ -371,7 +371,6 @@ test("an empty byModel takes the root session's latest model, so capacity is nev
 	assert.equal(out.messages[0].details.decision, "denied");
 	assert.equal(out.messages[0].details.by, "rule");
 	assert.equal(out.messages[0].details.reason, "insufficient-capacity");
-	assert.equal(out.messages[0].details.resetAtMs, null, "the window still has free capacity, so no reset binds");
 	const project = c.store.getProject(pid);
 	assert.equal(project.status, "requested");
 	assert.equal(project.data.approvals.length, 0);
@@ -803,7 +802,7 @@ test("(r3) past 40 review rounds the auditor looks first; only its waste-likely 
 	const { runner, outs, audit, beforeOpinion } = runaway(c, "waste-likely");
 	assert.deepEqual(beforeOpinion.filter((m) => m.details.actionKind === "budget-owner-call"), [], "rounds alone call no one");
 	assert.equal(runner.starts.length, 1, "the auditor looks once");
-	assert.deepEqual([audit.tier, audit.step, audit.ladder.tier, audit.ladder.basis], [3, 3, 3, "rounds"], "past the last tier the audit runs at the top effort");
+	assert.deepEqual([audit.tier, audit.step, audit.ladder.tier, audit.ladder.basis], [4, 3, 4, "rounds"], "past the last tier the tier-4 audit runs at the top effort");
 	const calls = outs.flatMap((o) => o.messages).filter((m) => m.details.actionKind === "budget-owner-call");
 	assert.equal(calls.length, 1, "one owner call");
 	assert.match(calls[0].content, /ask the owner with the question tool/);
@@ -823,6 +822,82 @@ test("(r3b) past 40 review rounds a justified opinion calls no one: the loop is 
 	assert.equal(kinds.includes("budget-owner-call"), false);
 	assert.equal(outs.at(-1).snapshot.projects.find((p) => p.id === `${c.sid}:g1`).ownerCall, null);
 	assert.deepEqual(detectBudget({ budget: outs.at(-1).snapshot }).filter((f) => f.kind === "owner-call"), []);
+});
+
+/** A review loop whose auditor answers each audit in turn; `grow(count)` rewrites the session with `count` rounds. */
+function ladderRun(c) {
+	const pid = `${c.sid}:g1`;
+	const job = { status: "running" };
+	const runner = createFakeRunner({ outcomes: { "budget-audit": job } });
+	const office = c.office({ runner });
+	const messages = [];
+	const tick = () => {
+		const out = office.tick({ shadow: false });
+		office.delivered(out.messages.map((message) => ({ messageId: message.id, delivered: true })));
+		messages.push(...out.messages);
+		c.clock.advance(MIN);
+		return out;
+	};
+	const audits = () => c.store.getProject(pid).data.audits ?? [];
+	const answer = (assessment) => {
+		Object.assign(job, { status: "done", result: opinionResult(audits().at(-1).auditId, pid, assessment) });
+		tick();
+		tick();
+		job.status = "running";
+	};
+	const ownerCalls = () => messages.filter((m) => m.details.actionKind === "budget-owner-call");
+	return { pid, runner, tick, audits, answer, ownerCalls, grow: (count) => reviewLoop(c, { count }) };
+}
+
+// Review H1 on PR #61: a waste-likely opinion from tier 1 must not call the owner when the work later passes tier 4;
+// only the tier-4 audit's own opinion may.
+for (const assessment of ["waste-likely", "justified"]) {
+	test(`(r8) an earlier tier's waste-likely opinion calls no one past tier 4; the tier-4 audit decides (${assessment})`, (t) => {
+		const c = setup(t);
+		reviewLoop(c);
+		const run = ladderRun(c);
+		run.tick();
+		run.tick();
+		assert.deepEqual(run.audits().map((a) => [a.tier, a.status]), [[1, "running"]], "11 rounds: the tier-1 look");
+		run.answer("waste-likely");
+		assert.equal(run.audits()[0].opinion.assessment, "waste-likely");
+		run.grow(41);
+		run.tick();
+		run.tick();
+		assert.deepEqual(run.ownerCalls(), [], "no owner call while the tier-4 audit has not answered");
+		assert.deepEqual(run.audits().map((a) => [a.tier, a.status]), [[1, "done"], [4, "running"]], "41 rounds: the tier-4 look");
+		run.answer(assessment);
+		assert.equal(run.ownerCalls().length, assessment === "waste-likely" ? 1 : 0);
+		assert.equal(run.runner.starts.length, 2);
+	});
+}
+
+// Review M1 on PR #61: after a justified tier-4 opinion the ladder looks again once the work has doubled past it, so a
+// runaway that starts later is still caught; short of that, nothing new starts.
+test("(r9) past a justified tier-4 opinion the auditor looks again once the rounds double; that waste-likely opinion calls the owner", (t) => {
+	const c = setup(t);
+	reviewLoop(c, { count: 41 });
+	const run = ladderRun(c);
+	run.tick();
+	run.tick();
+	run.answer("justified");
+	assert.deepEqual(run.audits().map((a) => [a.ladder.rounds, a.opinion?.assessment]), [[41, "justified"]]);
+	run.grow(81);
+	run.tick();
+	run.tick();
+	assert.equal(run.runner.starts.length, 1, "81 rounds is short of double the justified 41: no new look");
+	run.grow(82);
+	run.tick();
+	assert.deepEqual(run.audits().map((a) => [a.ladder.rounds, a.status]), [[41, "done"], [82, "running"]], "82 rounds: the auditor looks again");
+	assert.deepEqual(run.audits().map((a) => [a.tier, a.step]), [[4, 3], [4, 3]]);
+	assert.deepEqual(run.ownerCalls(), []);
+	run.answer("waste-likely");
+	assert.equal(run.ownerCalls().length, 1, "the later waste-likely opinion calls the owner once");
+	assert.match(run.ownerCalls()[0].content, /82 review rounds/);
+	run.grow(170);
+	run.tick();
+	run.tick();
+	assert.equal(run.runner.starts.length, 2, "once the owner is called the ladder stops looking");
 });
 
 // The 01a27640 shape (2026-12-15): long legitimate work far past its estimate. Spend alone stops nothing and calls no
@@ -853,7 +928,7 @@ test("(r7) spend past 4x an approved estimate with a justified opinion: keep wor
 	assert.ok(c.store.spend({ projectId: pid }).costUsd > 4 * approvedUsd, "spend is past the owner multiple");
 	assert.equal(runner.starts.length, 1, "past 4x the auditor looks instead of calling the owner");
 	const audit = c.store.getProject(pid).data.audits.at(-1);
-	assert.deepEqual([audit.tier, audit.ladder.basis], [3, "budget"]);
+	assert.deepEqual([audit.tier, audit.step, audit.ladder.basis], [4, 3, "budget"]);
 	Object.assign(job, { status: "done", result: opinionResult(audit.auditId, pid, "justified") });
 	step();
 	step();

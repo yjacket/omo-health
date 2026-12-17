@@ -136,8 +136,8 @@ export function triggers(ind, cfg, { child24hUsd = 0 } = {}) {
 
 /**
  * The review-opinion ladder (owner decision 2026-11-25, Review 261125-18gd). Money is the control: past 1x, 2x and 3x of
- * the approved budget the auditor looks at tiers 1, 2 and 3 (effort high, xhigh, max), past 4x is tier 4: the auditor
- * looks at tier-3 effort if it has not, and only a waste-likely opinion calls the owner (src/budget/office.mjs). A project
+ * the approved budget the auditor looks at tiers 1, 2 and 3 (effort high, xhigh, max), past 4x is tier 4: its own audit
+ * looks at tier-3 effort, and only that audit's waste-likely opinion calls the owner (src/budget/office.mjs). A project
  * with no approved budget climbs by review rounds instead (10, 20, 30, then 40 is tier 4);
  * with a budget, more than the first round step still earns one tier-1 look. Rounds are the larger of the distinct
  * numbered rounds and the reviewer runs. Returns { tier: 0..4, basis: "budget" | "rounds" | null, ratio, rounds }.

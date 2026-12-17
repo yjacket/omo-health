@@ -216,13 +216,11 @@ test("the decision states the outcome, amount, basis and per-window cost", () =>
 	assert.equal(staged.details.nextCheckpoint, "the ledger test passes");
 	assert.match(staged.content, /approved \$61\.00 \(an increase of \$31\.00\) by the budget rules/);
 
-	const resetAtMs = Date.UTC(2026, 10, 17, 12, 0, 0);
-	const denied = decision({ denied: true, approvedUsd: 30, by: "rule", reason: "insufficient-capacity", resetAtMs });
+	const denied = decision({ denied: true, approvedUsd: 30, by: "rule", reason: "insufficient-capacity" });
 	assert.match(denied.content, /\$30\.00/);
 	assert.match(denied.content, /reason: insufficient-capacity/);
 	assert.equal(denied.details.decision, "denied", "the record keeps the rule outcome for the dashboard");
 	assert.equal(denied.details.reason, "insufficient-capacity");
-	assert.equal(denied.details.resetAtMs, resetAtMs);
 	assert.doesNotMatch(denied.content, /owner/i);
 
 	// The auditor never approves or denies: no audit result enters a decision.
@@ -235,7 +233,7 @@ test("the decision states the outcome, amount, basis and per-window cost", () =>
 // budget and park its work for two days. Spend and capacity are bookkeeping; the session is told to keep working.
 test("a request the rules do not fund tells the session to keep working: no denial, no scope cut, no approval to wait for", () => {
 	for (const reason of ["insufficient-capacity", "no-progress-evidence", "cumulative-cap"]) {
-		const message = decision({ denied: true, approvedUsd: 10, reason, resetAtMs: Date.UTC(2026, 11, 21, 22, 58, 2) });
+		const message = decision({ denied: true, approvedUsd: 10, reason });
 		assert.doesNotMatch(message.content, /denied|reduce scope|request again|finish what/i, reason);
 		assert.match(message.content, /Keep working on the goal/, reason);
 		assert.match(message.content, /no approval is needed/, reason);
