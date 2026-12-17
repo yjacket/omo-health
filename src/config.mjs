@@ -189,7 +189,7 @@ export const DEFAULT_CONFIG = Object.freeze({
 			estimateUsd: 5,
 			digestLane: "quick",
 			// Ladder (src/budget/metrics.mjs ladder): past these multiples of the approved budget, or with no budget past
-			// these review rounds, tiers 1-3 audit; past ownerMultiple / ownerRounds the session is asked to call the owner.
+			// these review rounds, tiers 1-3 audit; past ownerMultiple / ownerRounds a waste-likely opinion asks the session to call the owner.
 			ladderMultiples: [1, 2, 3],
 			ownerMultiple: 4,
 			ladderRounds: [10, 20, 30],

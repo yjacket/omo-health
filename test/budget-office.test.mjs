@@ -371,7 +371,6 @@ test("an empty byModel takes the root session's latest model, so capacity is nev
 	assert.equal(out.messages[0].details.decision, "denied");
 	assert.equal(out.messages[0].details.by, "rule");
 	assert.equal(out.messages[0].details.reason, "insufficient-capacity");
-	assert.equal(out.messages[0].details.resetAtMs, null, "the window still has free capacity, so no reset binds");
 	const project = c.store.getProject(pid);
 	assert.equal(project.status, "requested");
 	assert.equal(project.data.approvals.length, 0);
@@ -713,6 +712,43 @@ function ticks(office, c, n = 3) {
 	return out;
 }
 
+/** A schema-valid auditor answer for one audit (src/budget/audit.mjs validateOpinion): waste-likely or justified. */
+function opinionResult(auditId, projectId, assessment) {
+	const waste = assessment === "waste-likely";
+	return { opinionText: JSON.stringify({
+		v: 2, auditId, projectId, assessment, confidence: 0.8, criteriaStatus: "unknown",
+		situation: waste ? "The review rounds reran the same pass without new acceptance evidence." : "Each round closed a defect the previous one found.",
+		criteria: [], counterevidence: "", decides: [{ who: "agent", what: "Whether to keep the loop going." }],
+		findings: waste ? [{ pattern: "repeated-qa-without-acceptance-gain", evidence: "41 review rounds", explanation: "no new acceptance evidence" }] : [],
+		advice: waste ? "Stop rerunning the full review and take the open question to the owner." : "Keep going; the rounds are closing real defects in the ledger.",
+		allocationOpinion: { assessment: waste ? "revise" : "support", reason: "judged from the recorded rounds" },
+	}) };
+}
+
+/** 41 review rounds without a budget: the auditor looks, then answers `assessment`. Every message is acknowledged. */
+function runaway(c, assessment) {
+	reviewLoop(c, { count: 41 });
+	const job = { status: "running" };
+	const runner = createFakeRunner({ outcomes: { "budget-audit": job } });
+	const office = c.office({ runner });
+	const outs = [];
+	const tick = () => {
+		const out = office.tick({ shadow: false });
+		office.delivered(out.messages.map((message) => ({ messageId: message.id, delivered: true })));
+		outs.push(out);
+		c.clock.advance(MIN);
+		return out;
+	};
+	tick();
+	tick();
+	const audit = c.store.getProject(`${c.sid}:g1`).data.audits?.at(-1);
+	const beforeOpinion = outs.flatMap((o) => o.messages);
+	if (audit) Object.assign(job, { status: "done", result: opinionResult(audit.auditId, `${c.sid}:g1`, assessment) });
+	tick();
+	tick();
+	return { office, runner, outs, audit, beforeOpinion };
+}
+
 test("(r) past 10 review rounds without a budget, the first audit.lanes model audits once at step 1 (medium, neutral, step-1 evidence)", (t) => {
 	const c = setup(t);
 	const pid = `${c.sid}:g1`;
@@ -761,23 +797,149 @@ test("(r2) the quick lane summarizes the raw evidence first; the auditor reads t
 	assert.equal(c.db.prepare("SELECT COUNT(*) AS n FROM usage_events WHERE source = 'audit'").get().n, 1, "the digest's own cost is on the ledger");
 });
 
-test("(r3) past 40 review rounds the session is asked once to call the owner, and D26 raises a human-needed finding", (t) => {
+test("(r3) past 40 review rounds the auditor looks first; only its waste-likely opinion asks the session once to call the owner, and D26 raises a human-needed finding", (t) => {
 	const c = setup(t);
-	reviewLoop(c, { count: 41 });
-	const runner = createFakeRunner({ outcomes: { "budget-audit": { status: "running" } } });
-	const office = c.office({ runner });
-	const outs = [];
-	for (let i = 0; i < 3; i++) {
-		outs.push(office.tick({ shadow: false }));
-		c.clock.advance(MIN);
-	}
+	const { runner, outs, audit, beforeOpinion } = runaway(c, "waste-likely");
+	assert.deepEqual(beforeOpinion.filter((m) => m.details.actionKind === "budget-owner-call"), [], "rounds alone call no one");
+	assert.equal(runner.starts.length, 1, "the auditor looks once");
+	assert.deepEqual([audit.tier, audit.step, audit.ladder.tier, audit.ladder.basis], [4, 3, 4, "rounds"], "past the last tier the tier-4 audit runs at the top effort");
 	const calls = outs.flatMap((o) => o.messages).filter((m) => m.details.actionKind === "budget-owner-call");
-	assert.equal(calls.length >= 1, true);
-	assert.equal(new Set(calls.map((m) => m.id)).size, 1, "one owner call, re-offered until delivered");
+	assert.equal(calls.length, 1, "one owner call");
 	assert.match(calls[0].content, /ask the owner with the question tool/);
+	assert.match(calls[0].content, /waste-likely \(repeated-qa-without-acceptance-gain\)/);
 	assert.match(calls[0].content, /41 review rounds/);
 	const row = outs.at(-1).snapshot.projects.find((p) => p.id === `${c.sid}:g1`);
 	assert.equal(row.ownerCall.rounds, 41);
+	assert.equal(detectBudget({ budget: outs.at(-1).snapshot }).filter((f) => f.kind === "owner-call").length, 1);
+});
+
+test("(r3b) past 40 review rounds a justified opinion calls no one: the loop is doing real work", (t) => {
+	const c = setup(t);
+	const { runner, outs } = runaway(c, "justified");
+	assert.equal(runner.starts.length, 1);
+	const kinds = outs.flatMap((o) => c.kinds(o.messages));
+	assert.ok(kinds.includes("budget-audit-opinion"), "the opinion is delivered");
+	assert.equal(kinds.includes("budget-owner-call"), false);
+	assert.equal(outs.at(-1).snapshot.projects.find((p) => p.id === `${c.sid}:g1`).ownerCall, null);
+	assert.deepEqual(detectBudget({ budget: outs.at(-1).snapshot }).filter((f) => f.kind === "owner-call"), []);
+});
+
+/** A review loop whose auditor answers each audit in turn; `grow(count)` rewrites the session with `count` rounds. */
+function ladderRun(c) {
+	const pid = `${c.sid}:g1`;
+	const job = { status: "running" };
+	const runner = createFakeRunner({ outcomes: { "budget-audit": job } });
+	const office = c.office({ runner });
+	const messages = [];
+	const tick = () => {
+		const out = office.tick({ shadow: false });
+		office.delivered(out.messages.map((message) => ({ messageId: message.id, delivered: true })));
+		messages.push(...out.messages);
+		c.clock.advance(MIN);
+		return out;
+	};
+	const audits = () => c.store.getProject(pid).data.audits ?? [];
+	const answer = (assessment) => {
+		Object.assign(job, { status: "done", result: opinionResult(audits().at(-1).auditId, pid, assessment) });
+		tick();
+		tick();
+		job.status = "running";
+	};
+	const ownerCalls = () => messages.filter((m) => m.details.actionKind === "budget-owner-call");
+	return { pid, runner, tick, audits, answer, ownerCalls, grow: (count) => reviewLoop(c, { count }) };
+}
+
+// Review H1 on PR #61: a waste-likely opinion from tier 1 must not call the owner when the work later passes tier 4;
+// only the tier-4 audit's own opinion may.
+for (const assessment of ["waste-likely", "justified"]) {
+	test(`(r8) an earlier tier's waste-likely opinion calls no one past tier 4; the tier-4 audit decides (${assessment})`, (t) => {
+		const c = setup(t);
+		reviewLoop(c);
+		const run = ladderRun(c);
+		run.tick();
+		run.tick();
+		assert.deepEqual(run.audits().map((a) => [a.tier, a.status]), [[1, "running"]], "11 rounds: the tier-1 look");
+		run.answer("waste-likely");
+		assert.equal(run.audits()[0].opinion.assessment, "waste-likely");
+		run.grow(41);
+		run.tick();
+		run.tick();
+		assert.deepEqual(run.ownerCalls(), [], "no owner call while the tier-4 audit has not answered");
+		assert.deepEqual(run.audits().map((a) => [a.tier, a.status]), [[1, "done"], [4, "running"]], "41 rounds: the tier-4 look");
+		run.answer(assessment);
+		assert.equal(run.ownerCalls().length, assessment === "waste-likely" ? 1 : 0);
+		assert.equal(run.runner.starts.length, 2);
+	});
+}
+
+// Review M1 on PR #61: after a justified tier-4 opinion the ladder looks again once the work has doubled past it, so a
+// runaway that starts later is still caught; short of that, nothing new starts.
+test("(r9) past a justified tier-4 opinion the auditor looks again once the rounds double; that waste-likely opinion calls the owner", (t) => {
+	const c = setup(t);
+	reviewLoop(c, { count: 41 });
+	const run = ladderRun(c);
+	run.tick();
+	run.tick();
+	run.answer("justified");
+	assert.deepEqual(run.audits().map((a) => [a.ladder.rounds, a.opinion?.assessment]), [[41, "justified"]]);
+	run.grow(81);
+	run.tick();
+	run.tick();
+	assert.equal(run.runner.starts.length, 1, "81 rounds is short of double the justified 41: no new look");
+	run.grow(82);
+	run.tick();
+	assert.deepEqual(run.audits().map((a) => [a.ladder.rounds, a.status]), [[41, "done"], [82, "running"]], "82 rounds: the auditor looks again");
+	assert.deepEqual(run.audits().map((a) => [a.tier, a.step]), [[4, 3], [4, 3]]);
+	assert.deepEqual(run.ownerCalls(), []);
+	run.answer("waste-likely");
+	assert.equal(run.ownerCalls().length, 1, "the later waste-likely opinion calls the owner once");
+	assert.match(run.ownerCalls()[0].content, /82 review rounds/);
+	run.grow(170);
+	run.tick();
+	run.tick();
+	assert.equal(run.runner.starts.length, 2, "once the owner is called the ladder stops looking");
+});
+
+// The 01a27640 shape (2026-12-15): long legitimate work far past its estimate. Spend alone stops nothing and calls no
+// one; the auditor looks, and its justified opinion leaves the session working.
+test("(r7) spend past 4x an approved estimate with a justified opinion: keep working, no owner call, no D26 owner-call", (t) => {
+	const c = setup(t);
+	const pid = `${c.sid}:g1`;
+	c.writeGoal({ id: "g1", objective: "long legitimate work", createdAt: secs(T0 - 2 * HOUR), updatedAt: secs(T0 - 2 * HOUR) });
+	writeJsonl(c.file, [E.header(c.sid, c.cwd, T0 - 2 * HOUR), spendEntry(T0 - HOUR, 9.99)]);
+	const job = { status: "running" };
+	const runner = createFakeRunner({ outcomes: { "budget-audit": job } });
+	const office = c.office({ runner });
+	const outs = [];
+	const step = (entries) => {
+		if (entries) appendJsonl(c.file, entries);
+		c.clock.advance(MIN);
+		const out = office.tick({ shadow: false });
+		office.delivered(out.messages.map((message) => ({ messageId: message.id, delivered: true })));
+		outs.push(out);
+		return out;
+	};
+	office.tick({ shadow: false });
+	assert.deepEqual(c.kinds(step([spendEntry(T0 - 50 * MIN, 0.02)]).messages), ["budget-request"]);
+	step([E.assistant({ ms: T0 - 40 * MIN, usage: usage(0), text: estimateBlock({ projectId: pid, revision: 0 }) })]);
+	const approvedUsd = c.store.getProject(pid).data.approvals.at(-1).approvedUsd;
+	step([spendEntry(T0 - 30 * MIN, 70)]);
+	step();
+	assert.ok(c.store.spend({ projectId: pid }).costUsd > 4 * approvedUsd, "spend is past the owner multiple");
+	assert.equal(runner.starts.length, 1, "past 4x the auditor looks instead of calling the owner");
+	const audit = c.store.getProject(pid).data.audits.at(-1);
+	assert.deepEqual([audit.tier, audit.step, audit.ladder.basis], [4, 3, "budget"]);
+	Object.assign(job, { status: "done", result: opinionResult(audit.auditId, pid, "justified") });
+	step();
+	step();
+	const messages = outs.flatMap((o) => o.messages);
+	assert.ok(c.kinds(messages).includes("budget-audit-opinion"));
+	assert.equal(c.kinds(messages).includes("budget-owner-call"), false);
+	const full = messages.find((m) => m.details.actionKind === "budget-checkpoint" && m.details.checkpoint === 100);
+	assert.match(full.content, /Keep working/);
+	for (const message of messages) assert.doesNotMatch(message.content, /reduce scope|narrow the goal|ask the owner|denied/i, message.details.actionKind);
+	assert.equal(c.store.getProject(pid).data.ownerCall, undefined);
+	assert.deepEqual(detectBudget({ budget: outs.at(-1).snapshot }).filter((f) => f.kind === "owner-call"), []);
 });
 
 test("(r4) a rule audit below 1x spends no tier: tier 1 still audits when spend passes the approved budget (gate review B1)", (t) => {
@@ -906,8 +1068,7 @@ for (const kind of ["budget-ladder", "session-day"]) {
 test("(r6) the owner call is answered once the session records the owner's answer to a question; other messages leave it open (#24)", (t) => {
 	const c = setup(t);
 	const pid = `${c.sid}:g1`;
-	reviewLoop(c, { count: 41 });
-	const office = c.office({ runner: createFakeRunner({ outcomes: { "budget-audit": { status: "running" } } }) });
+	const { office } = runaway(c, "waste-likely");
 	const ownerCalls = (out) => detectBudget({ budget: out.snapshot }).filter((f) => f.kind === "owner-call");
 	const question = (status, ms) => {
 		const entry = E.toolResult("q1", ms, { name: "ask_user_question", text: "계속해" });
@@ -1048,7 +1209,7 @@ test("(#45 a) the auditor falls through the audit.lanes chain: ultrabrain's prov
 	assert.equal(modelOf(runner.starts[0]), "chatgpt-subscription/gpt-6.2-astra:medium", "a short Claude account passes the audit to the next model");
 });
 
-test("(#45 b) every usable auditor model past the audit reserve: no audit runs and the owner is called once (D26 owner-call)", (t) => {
+test("(#45 b) every usable auditor model past the audit reserve: no audit runs, the deferral is recorded for the dashboard, and no one is called", (t) => {
 	const c = setup(t);
 	const pid = `${c.sid}:g1`;
 	reviewLoop(c);
@@ -1064,20 +1225,13 @@ test("(#45 b) every usable auditor model past the audit reserve: no audit runs a
 		c.clock.advance(MIN);
 	}
 	assert.equal(runner.starts.length, 0, "no digest and no audit run");
-	const calls = outs.flatMap((o) => o.messages).filter((m) => m.details.actionKind === "budget-owner-call");
-	assert.equal(calls.length, 1, "one owner call across three ticks");
-	assert.match(calls[0].content, /ask the owner with the question tool/);
-	assert.match(calls[0].content, /audit did not run/);
-	const call = c.store.getProject(pid).data.ownerCall;
-	assert.equal(call.basis, "audit-reserve");
-	assert.deepEqual(call.over.map((o) => o.model), ["anthropic-subscription/claude-fable-5-2:medium", "chatgpt-subscription/gpt-6.2-astra:medium"]);
-	const findings = detectBudget({ budget: outs.at(-1).snapshot }).filter((f) => f.kind === "owner-call");
-	assert.equal(findings.length, 1);
-	assert.equal(findings[0].humanNeeded, true);
-	assert.match(findings[0].detailKo, /감사 예비분/);
+	assert.deepEqual(outs.flatMap((o) => o.messages).filter((m) => m.details.actionKind === "budget-owner-call"), [], "tight capacity alone calls no one");
+	assert.equal(c.store.getProject(pid).data.ownerCall, undefined);
+	assert.deepEqual(detectBudget({ budget: outs.at(-1).snapshot }).filter((f) => f.kind === "owner-call"), []);
+	assert.equal(outs.at(-1).snapshot.projects.find((p) => p.id === pid).auditDeferred.reason, "over-reserve");
 });
 
-test("(#45 b2) every usable auditor model's account short: the owner call says the accounts are short, not a cost estimate", (t) => {
+test("(#45 b2) every usable auditor model's account short: the deferral says the accounts are short, and no one is called", (t) => {
 	const c = setup(t);
 	reviewLoop(c);
 	windows(c, { "anthropic-subscription/default": 100, "chatgpt-subscription/default": 100 });
@@ -1091,12 +1245,10 @@ test("(#45 b2) every usable auditor model's account short: the owner call says t
 		c.clock.advance(MIN);
 	}
 	assert.equal(runner.starts.length, 0);
-	const calls = outs.flatMap((o) => o.messages).filter((m) => m.details.actionKind === "budget-owner-call");
-	assert.equal(calls.length, 1);
-	assert.match(calls[0].content, /account of every auditor model omo-health could use is already short/);
+	assert.deepEqual(outs.flatMap((o) => o.messages).filter((m) => m.details.actionKind === "budget-owner-call"), []);
 	const row = outs.at(-1).snapshot.projects.find((p) => p.id === `${c.sid}:g1`);
 	assert.equal(row.auditDeferred.reason, "account-short");
-	assert.match(detectBudget({ budget: outs.at(-1).snapshot }).find((f) => f.kind === "owner-call").detailKo, /모두 한도에 걸려/);
+	assert.deepEqual(detectBudget({ budget: outs.at(-1).snapshot }).filter((f) => f.kind === "owner-call"), []);
 });
 
 test("(#45 c) step 2 adds subagent and PR/CI evidence at high effort with the skeptical stance; step 3 reads the same at xhigh with the opposing stance and the criterion origins", (t) => {

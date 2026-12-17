@@ -122,7 +122,7 @@ export function reserveCheck({ states = [], model, estimateUsd, cfg } = {}) {
  * Walk the chain for one audit: a model whose provider is not logged in is skipped, a model that fails the check
  * (reserve, short account) falls through to the next one. Returns the first model that fits (at the step's effort,
  * or the lane's own level for `effort: "lane"`), `{ model: null, over }` when every usable model failed the check (the
- * owner is called instead of auditing), or null when no model is usable at all.
+ * audit is deferred, visibly), or null when no model is usable at all.
  */
 export function chooseAuditor({ chain = [], step, effort = "step", usable = () => true, check = null } = {}) {
 	const over = [];

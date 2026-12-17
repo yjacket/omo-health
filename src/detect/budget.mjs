@@ -14,7 +14,7 @@ import { makeFinding } from "./finding.mjs";
  *                                        budget.sessionDayPercent of a window) in the last 24 h (#33, #40); the
  *                                        investigate level below it only opens an audit and raises nothing
  *   audit-opinion   info               - the auditor judged spend waste-likely
- *   owner-call      warn, human needed - past the review ladder's last tier the session was asked to call the owner;
+ *   owner-call      warn, human needed - past the review ladder's last tier a waste-likely opinion asked the session to call the owner;
  *                                        gone once the office records the owner's answer (`ownerCall.answeredMs`)
  * An unknown or stale reading emits nothing: the snapshot has no basis yet.
  */
@@ -152,11 +152,10 @@ function sessionDayFinding(session) {
 function ownerCallFinding(project) {
         const call = project?.ownerCall;
         if (!call || !Number.isFinite(call.ms) || Number.isFinite(call.answeredMs)) return null;
+        // A call recorded before 2026-12-17 for a capacity shortage alone (`audit-reserve`) needs no one any more.
+        if (call.basis === "audit-reserve") return null;
         const projectId = String(project.id ?? "");
-        const why = call.basis === "audit-reserve" ? (Array.isArray(call.over) && call.over.length > 0 && call.over.every((o) => o?.reason === "account-short")
-                ? `${call.step ?? "?"}단계 감사를 돌릴 모델의 구독 계정이 모두 한도에 걸려 감사를 돌리지 않았습니다`
-                : `${call.step ?? "?"}단계 감사를 돌리면 감사 예비분을 넘을 것으로 보여 감사를 돌리지 않았습니다`)
-                : call.basis === "budget" && Number.isFinite(call.ratio) ? `승인 예산의 ${call.ratio.toFixed(1)}배를 썼습니다` : `리뷰가 ${call.rounds ?? "?"}차까지 갔습니다`;
+        const why = call.basis === "budget" && Number.isFinite(call.ratio) ? `승인 예산의 ${call.ratio.toFixed(1)}배를 썼습니다` : `리뷰가 ${call.rounds ?? "?"}차까지 갔습니다`;
         return makeFinding({
                 detector: id,
                 kind: "owner-call",
@@ -165,7 +164,7 @@ function ownerCallFinding(project) {
                 subject: { key: `budget:owner-call:${projectId}:${call.ms}` },
                 evidence: [`project:${projectId}`, `basis:${call.basis ?? "?"}`, `ratio:${call.ratio ?? "?"}`, `rounds:${call.rounds ?? "?"}`],
                 titleKo: `작업 계속 여부 확인: ${truncate(project.objective ?? projectId, 40)}`,
-                detailKo: `${why}. 세션에 계속할지 질문 도구로 물어보라고 전했습니다. 아무것도 멈추지 않았습니다.`,
+                detailKo: `${why}. 감사가 헛돈다고 봤습니다. 세션에 계속할지 질문 도구로 물어보라고 전했습니다. 아무것도 멈추지 않았습니다.`,
                 data: { projectId, ...call },
         });
 }
