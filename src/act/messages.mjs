@@ -694,7 +694,7 @@ export function composeBudgetRequest({ sessionId, now, projectId, revision = 0, 
 	const spent = spend.costUsd ?? spend.spentUsd ?? 0;
 	const treasuryLine = budgetTreasuryLine(treasury);
 	const content = [
-		`${BUDGET_PREFIX} Goal "${truncate(objective, 120)}" has spent ${budgetUsd(spent)} (main ${budgetUsd(spend.mainUsd ?? 0)}, subagents ${budgetUsd(spend.childUsd ?? 0)}) and needs your estimate; this is a request, not a stop.`,
+		`${BUDGET_PREFIX} Goal "${truncate(objective, 120)}" has spent ${budgetUsd(spent)} (main ${budgetUsd(spend.mainUsd ?? 0)}, subagents ${budgetUsd(spend.childUsd ?? 0)}) and needs your estimate; answering with the block is all that is needed, keep working.`,
 		`- ${budgetReferenceLine(reference)}`,
 		...(treasuryLine ? [`- ${treasuryLine}`] : []),
 		"Reply with one budget block at the end of your next ordinary reply (not in a code fence), replacing <...> with your own numbers:",
@@ -727,14 +727,16 @@ const BUDGET_DECISION_TEXT = {
 	approved: (a) =>
 		`approved ${budgetUsd(a.approvedUsd)}${a.increaseUsd > 0 ? ` (an increase of ${budgetUsd(a.increaseUsd)})` : ""} by the budget rules. Keep working; the approved budget is now recorded.` +
 		(a.staged ? ` This funds the work up to the next checkpoint${a.nextCheckpoint ? ` "${a.nextCheckpoint}"` : ""}; when you reach it, send a kind="change" block with progress evidence for the next stage.` : ""),
-	denied: (a) => `the request was denied by the budget rules. The approved budget stays at ${budgetUsd(a.approvedUsd)}; the overdraw is recorded and work is not stopped. Reduce scope or finish what the accepted budget covers.`,
+	// Spend and capacity are bookkeeping, never a limit on the work (owner, 2026-12-17): the session keeps working and
+	// has nothing to ask anyone. Only a waste-likely review opinion may lead to a question to the owner.
+	denied: (a) => `the estimate is recorded and the approved budget stays at ${budgetUsd(a.approvedUsd)}. This is bookkeeping, not a limit: the spend past it is recorded on the budget dashboard, no approval is needed, and there is nothing to ask anyone about the budget. Keep working on the goal as planned.`,
 };
 
-/** Rules 3-6: the decision on an estimate or change request (approved or denied), staged when only one stage is funded. */
+/** Rules 3-6: the decision on an estimate or change request (approved or kept), staged when only one stage is funded. */
 export function composeBudgetDecision({ sessionId, now, projectId, revision = 0, objective = "", decision = "approved", approvedUsd = 0, increaseUsd = 0, basis = "", windows = [], denied = false, reason = null, resetAtMs = null, staged = false, nextCheckpoint = null }) {
-	// Only the treasury rules decide (structure A): a decision is approved or denied, by rule.
+	// Only the treasury rules decide (structure A): a decision is approved or denied, by rule. `denied` stays the record's
+	// kind for the dashboard; the session reads that the budget is kept and the work goes on.
 	const kind = denied || decision === "denied" ? "denied" : "approved";
-	const resetIso = Number.isFinite(resetAtMs) ? new Date(resetAtMs).toISOString() : null;
 	const a = { approvedUsd, increaseUsd, staged: Boolean(staged), nextCheckpoint: typeof nextCheckpoint === "string" && nextCheckpoint ? nextCheckpoint : null };
 	const windowLine = (windows ?? []).slice(0, 3).map((w) => {
 		const id = w.windowId ?? w.id ?? "window";
@@ -743,7 +745,7 @@ export function composeBudgetDecision({ sessionId, now, projectId, revision = 0,
 	}).join(", ");
 	const content = [
 		`${BUDGET_PREFIX} Budget decision for project "${projectId}" (revision ${revision}, "${truncate(objective, 120)}"): ${BUDGET_DECISION_TEXT[kind](a)}`,
-		...(reason ? [`- reason: ${reason}${resetIso ? `; request again after ${resetIso}` : ""}`] : []),
+		...(reason ? [`- reason: ${reason}`] : []),
 		...(basis ? [`- basis: ${truncate(String(basis), 200)}`] : []),
 		...(windowLine ? [`- windows: ${windowLine}`] : []),
 	].join("\n");
@@ -757,7 +759,7 @@ export function composeBudgetCheckpoint({ sessionId, now, projectId, revision = 
 	const where = `project "${projectId}" (revision ${revision}, "${truncate(objective, 120)}")`;
 	const content = percent >= 100
 		? [
-			`${BUDGET_PREFIX} The approved budget for ${where} is fully spent: ${budgetUsd(spentUsd)} of ${budgetUsd(approvedUsd)}${share}. Work is not stopped and the overdraw is recorded.`,
+			`${BUDGET_PREFIX} The approved budget for ${where} is fully spent: ${budgetUsd(spentUsd)} of ${budgetUsd(approvedUsd)}${share}. Keep working; the overdraw is recorded and needs no approval.`,
 			"If the work needs more than the remaining estimate, send a kind=\"change\" block at the end of your next ordinary reply with the estimate fields plus:",
 			budgetChangeTemplate(),
 			BUDGET_CHANGE_RULE,
@@ -829,22 +831,17 @@ export function composeAuditOpinion({ sessionId, now, projectId, revision = 0, a
 }
 
 /**
- * Past the ladder's last tier (4x the approved budget, or 40 review rounds without one) the owner decides: the session
- * is asked once to put the question to them. Nothing is stopped; the owner's answer is the session's to act on.
+ * Past the ladder's last tier (4x the approved budget, or 40 review rounds without one) AND a waste-likely review opinion
+ * (the auditor judged the work spinning) the owner decides: the session is asked once to put the question to them. Spend,
+ * rounds or capacity alone never get here. Nothing is stopped; the owner's answer is the session's to act on.
  */
-export function composeBudgetOwnerCall({ sessionId, now, projectId, revision = 0, objective = "", ladder = {}, spentUsd = 0, approvedUsd = 0, over = [] }) {
-	// #45: a due audit whose estimated cost would pass the audit reserve on every usable auditor model calls the owner instead.
-	const reserve = ladder.basis === "audit-reserve";
-	const first = over.find((o) => o.reason === "over-reserve");
-	const why = reserve
-		? first
-			? `a step-${ladder.step ?? "?"} review audit is due, but its estimated cost (${Number.isFinite(first.estimateUsd) ? budgetUsd(first.estimateUsd) : "unknown"} on ${first.model}) would pass the reserve the subscription windows keep for audits on every auditor model omo-health could use, so the audit did not run`
-			: `a step-${ladder.step ?? "?"} review audit is due, but the subscription account of every auditor model omo-health could use is already short, so the audit did not run`
-		: ladder.basis === "budget" && Number.isFinite(ladder.ratio)
-			? `${budgetUsd(spentUsd)} is spent, ${ladder.ratio.toFixed(1)}x the approved ${budgetUsd(approvedUsd)}`
-			: `the work has run ${ladder.rounds ?? "?"} review rounds without an approved budget`;
+export function composeBudgetOwnerCall({ sessionId, now, projectId, revision = 0, objective = "", ladder = {}, spentUsd = 0, approvedUsd = 0, findings = [] }) {
+	const patterns = [...new Set((findings ?? []).map((f) => f?.pattern).filter((p) => typeof p === "string" && p))];
+	const where = ladder.basis === "budget" && Number.isFinite(ladder.ratio)
+		? `${budgetUsd(spentUsd)} is spent, ${ladder.ratio.toFixed(1)}x the approved ${budgetUsd(approvedUsd)}`
+		: `the work has run ${ladder.rounds ?? "?"} review rounds without an approved budget`;
 	const content = [
-		`${BUDGET_PREFIX} Owner decision needed for project "${projectId}" (revision ${revision}, "${truncate(objective, 120)}"): ${why}${reserve ? "" : ", past the last review tier"}.`,
+		`${BUDGET_PREFIX} Owner decision needed for project "${projectId}" (revision ${revision}, "${truncate(objective, 120)}"): the latest review opinion judged the spending waste-likely${patterns.length ? ` (${patterns.join(", ")})` : ""} and ${where}, past the last review tier.`,
 		"Before your next step, ask the owner with the question tool whether to continue, narrow the goal, or stop. Say what is already delivered, what remains, and what it has cost; include the latest review opinion's recommendation if there is one.",
 		"Nothing was stopped or changed; the owner's answer decides.",
 	].join("\n");

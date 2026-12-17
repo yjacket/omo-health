@@ -38,6 +38,7 @@ test("owner-call: a project past the ladder's last tier raises one human-needed 
 	assert.match(finding.detailKo, /4\.2배/);
 	assert.equal(budget.detect({ budget: { enabled: true, projects: [{ id: "s:g", ownerCall: { ...call, basis: "rounds", ratio: null, rounds: 41 } }] } })[0].detailKo.includes("41차"), true);
 	assert.deepEqual(budget.detect({ budget: { enabled: true, projects: [{ id: "s:g", ownerCall: { ...call, answeredMs: LATER } }] } }), [], "an answered call needs no human (#24)");
+	assert.deepEqual(budget.detect({ budget: { enabled: true, projects: [{ id: "s:g", ownerCall: { ms: NOW, basis: "audit-reserve", step: 2, over: [] } }] } }), [], "a recorded capacity-only call needs no human any more");
 });
 
 const snapshot = (partial = {}) => ({

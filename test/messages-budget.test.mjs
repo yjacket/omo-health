@@ -218,19 +218,36 @@ test("the decision states the outcome, amount, basis and per-window cost", () =>
 
 	const resetAtMs = Date.UTC(2026, 10, 17, 12, 0, 0);
 	const denied = decision({ denied: true, approvedUsd: 30, by: "rule", reason: "insufficient-capacity", resetAtMs });
-	assert.match(denied.content, /denied by the budget rules/);
 	assert.match(denied.content, /\$30\.00/);
-	assert.match(denied.content, /work is not stopped/);
-	assert.match(denied.content, /reason: insufficient-capacity; request again after 2026-11-17T12:00:00\.000Z/);
+	assert.match(denied.content, /reason: insufficient-capacity/);
+	assert.equal(denied.details.decision, "denied", "the record keeps the rule outcome for the dashboard");
 	assert.equal(denied.details.reason, "insufficient-capacity");
 	assert.equal(denied.details.resetAtMs, resetAtMs);
 	assert.doesNotMatch(denied.content, /owner/i);
 
 	// The auditor never approves or denies: no audit result enters a decision.
 	const byAuditor = decision({ denied: true, approvedUsd: 30, by: "auditor", basis: "the extra rounds repeat QA without new evidence" });
-	assert.match(byAuditor.content, /denied by the budget rules/);
 	assert.doesNotMatch(byAuditor.content, /spending auditor|by auditor/);
 	assert.match(byAuditor.content, /basis: the extra rounds repeat QA/);
+});
+
+// The 01a27640 shape (2026-12-15): a capacity shortage read as "denied, reduce scope" made the session ask the owner for
+// budget and park its work for two days. Spend and capacity are bookkeeping; the session is told to keep working.
+test("a request the rules do not fund tells the session to keep working: no denial, no scope cut, no approval to wait for", () => {
+	for (const reason of ["insufficient-capacity", "no-progress-evidence", "cumulative-cap"]) {
+		const message = decision({ denied: true, approvedUsd: 10, reason, resetAtMs: Date.UTC(2026, 11, 21, 22, 58, 2) });
+		assert.doesNotMatch(message.content, /denied|reduce scope|request again|finish what/i, reason);
+		assert.match(message.content, /Keep working on the goal/, reason);
+		assert.match(message.content, /no approval is needed/, reason);
+		assert.doesNotMatch(message.content, /owner/i, reason);
+	}
+});
+
+test("the estimate request says the answer is all that is needed and the work goes on", () => {
+	const message = request();
+	assert.match(message.content, /answering with the block is all that is needed/);
+	assert.match(message.content, /keep working/i);
+	assert.doesNotMatch(message.content, /stop|ask the owner|approval is needed/i);
 });
 
 test("checkpoints at 80 and 100 percent record spend without stopping work", () => {
@@ -241,7 +258,8 @@ test("checkpoints at 80 and 100 percent record spend without stopping work", () 
 
 	const at100 = checkpoint({ checkpoint: 100, spentUsd: 31 });
 	assert.match(at100.content, /fully spent: \$31\.00 of \$30\.00/);
-	assert.match(at100.content, /Work is not stopped/);
+	assert.match(at100.content, /Keep working/);
+	assert.match(at100.content, /needs no approval/);
 	assert.equal(at100.details.checkpoint, 100);
 });
 
@@ -278,13 +296,15 @@ test("the one-page opinion carries every section, the criterion origin and who d
 	assert.equal(message.details.tier, 1);
 });
 
-test("past the last tier the owner call asks the session to put the question to the owner, and stops nothing", () => {
-	const byBudget = composeBudgetOwnerCall({ sessionId: SESSION, now: NOW, projectId: PROJECT, revision: 4, objective: OBJECTIVE, ladder: { tier: 4, basis: "budget", ratio: 4.2, rounds: 5 }, spentUsd: 126, approvedUsd: 30 });
+test("past the last tier a waste-likely review opinion asks the session to put the question to the owner, and stops nothing", () => {
+	const findings = [{ pattern: "repeated-qa-without-acceptance-gain" }];
+	const byBudget = composeBudgetOwnerCall({ sessionId: SESSION, now: NOW, projectId: PROJECT, revision: 4, objective: OBJECTIVE, ladder: { tier: 4, basis: "budget", ratio: 4.2, rounds: 5 }, spentUsd: 126, approvedUsd: 30, findings });
 	assert.equal(byBudget.details.actionKind, "budget-owner-call");
+	assert.match(byBudget.content, /review opinion judged the spending waste-likely \(repeated-qa-without-acceptance-gain\)/);
 	assert.match(byBudget.content, /\$126\.00 is spent, 4\.2x the approved \$30\.00/);
 	assert.match(byBudget.content, /ask the owner with the question tool/);
 	assert.match(byBudget.content, /Nothing was stopped or changed/);
-	const byRounds = composeBudgetOwnerCall({ sessionId: SESSION, now: NOW, projectId: PROJECT, ladder: { tier: 4, basis: "rounds", ratio: null, rounds: 41 } });
+	const byRounds = composeBudgetOwnerCall({ sessionId: SESSION, now: NOW, projectId: PROJECT, ladder: { tier: 4, basis: "rounds", ratio: null, rounds: 41 }, findings });
 	assert.match(byRounds.content, /41 review rounds without an approved budget/);
 });
 
