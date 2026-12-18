@@ -169,6 +169,12 @@ export const DEFAULT_CONFIG = Object.freeze({
 		burstFactor: 1.25,
 		// A window projection past 100% asks for a human only once its burn rate has lasted this many hours (#33).
 		shortMinBurnHours: 6,
+		// Subscription windows deny or stage an estimate/change only while capacityGate is on (src/budget/treasury.mjs
+		// gateOf); off, they are recorded only. On, a window resetting within resetGraceHours counts its capacity after the
+		// reset, and excludeWindows (window ids or scope parts) never gate: when Fable runs out, failover moves to Opus.
+		capacityGate: false,
+		resetGraceHours: 24,
+		excludeWindows: ["fable"],
 		// One root session tree (main + every subagent, audit cost excluded) over the last 24 h: past the first of a pair
 		// the budget auditor looks once, past the second D26 asks for a human. The USD pair holds the tree's total cost
 		// across every provider and window (#40). The percent pair holds its share of each calibrated window and is off
@@ -325,7 +331,7 @@ function mergeMap(base, override, where, warnings) {
 }
 
 /** The operator switches the daemon reports as effective (heartbeat `config.effective`) and the dashboard can flip. */
-export const SWITCH_KEYS = Object.freeze(["mode", "actions.kill", "actions.detach", "actions.release", "monitorOrphans.enabled", "config.autoRevert", "align.enabled", "analyst.enabled", "goalLiveness.enabled", "footer.showAll", "budget.enabled", "budget.audit.enabled"]);
+export const SWITCH_KEYS = Object.freeze(["mode", "actions.kill", "actions.detach", "actions.release", "monitorOrphans.enabled", "config.autoRevert", "align.enabled", "analyst.enabled", "goalLiveness.enabled", "footer.showAll", "budget.enabled", "budget.audit.enabled", "budget.capacityGate"]);
 
 function isPlainObject(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);

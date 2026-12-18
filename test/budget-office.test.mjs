@@ -334,6 +334,8 @@ test("(j) a child keeps charging the goal that spawned it after a replacement, a
 
 test("an empty byModel takes the root session's latest model, so capacity is never checked against 0%", (t) => {
 	const c = setup(t);
+	// Only the capacity gate can deny for a window (off by default).
+	c.config.budget.capacityGate = true;
 	const pid = `${c.sid}:g1`;
 	const account = "anthropic-subscription/default";
 	const window = { id: "claude:7d", label: "7d", windowMinutes: 10080 };

@@ -2,6 +2,7 @@ import "./helpers/tmp-root.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { evaluate } from "../src/budget/projects.mjs";
+import { capacityCheck, summarize, windowState } from "../src/budget/treasury.mjs";
 import { DEFAULT_CONFIG } from "../src/config.mjs";
 
 const MIN = 60 * 1000;
@@ -109,6 +110,59 @@ function approvedProject(approvedUsd = 30, over = {}) {
 function messages(actions, actionKind) {
 	return actions.filter((action) => action.type === "message" && (!actionKind || action.actionKind === actionKind));
 }
+
+// A real treasury reading: 15 points of burn over 7 h up to `used`, resetting `resetInMs` from now.
+function realWindow(id, used, resetInMs) {
+	const resetsAtMs = NOW + resetInMs;
+	return { id, samples: [{ updatedMs: NOW - 7 * HOUR, usedPercent: used - 15, resetsAtMs }, { updatedMs: NOW, usedPercent: used, resetsAtMs }] };
+}
+
+// An estimate decided through the office's own capacityCheck and treasury summary.
+function decideWithWindows(windows, { model, cfg }) {
+	const states = windows.map((w) => windowState({ account: "anthropic-subscription/default", window: { id: w.id }, samples: w.samples, calibration: { calibrated: true, high: 0.1, percentPerUsd: 0.08 }, committedUsd: 0, now: NOW, cfg }));
+	const result = evaluate({
+		project: project({ status: "requested", data: { requestSentMs: NOW - MIN } }),
+		goal: ACTIVE_GOAL,
+		spend: { costUsd: 10, byModel: { [model]: 10 } },
+		blocks: [estimateBlock()],
+		treasury: summarize(states),
+		capacity: (reserveUsd, byModel) => capacityCheck({ states, reserveUsd, byModel, cfg }),
+		ref: REF,
+		now: NOW,
+		cfg,
+	});
+	return { states, decision: messages(result.actions, "budget-decision")[0].data };
+}
+
+const GATE_ON = Object.freeze({ ...CFG, capacityGate: true });
+
+test("capacity gate off (the default): a short Fable window neither denies nor stages an estimate", () => {
+	const { states, decision } = decideWithWindows([realWindow("claude:7d_fable", 85, 5 * DAY)], { model: "claude-fable-5-2", cfg: CFG });
+	assert.equal(states[0].state, "short");
+	assert.deepEqual([decision.status, decision.reason, decision.staged], ["approved", null, false]);
+	assert.equal(decision.perWindow[0].gate, "off", "the window is still recorded");
+});
+
+test("capacity gate on: a window resetting inside budget.resetGraceHours is judged by its capacity after the reset", () => {
+	const { states, decision } = decideWithWindows([realWindow("claude:7d", 85, 10 * HOUR)], { model: "claude-opus-5-5", cfg: GATE_ON });
+	assert.equal(states[0].state, "short");
+	assert.deepEqual([decision.status, decision.reason, decision.staged], ["approved", null, false]);
+	assert.equal(decision.perWindow[0].gate, "after-reset");
+});
+
+test("capacity gate on: a short window budget.excludeWindows names (Fable by default) does not deny", () => {
+	const { states, decision } = decideWithWindows([realWindow("claude:7d_fable", 85, 5 * DAY)], { model: "claude-fable-5-2", cfg: GATE_ON });
+	assert.equal(states[0].state, "short");
+	assert.deepEqual([decision.status, decision.reason, decision.staged], ["approved", null, false]);
+	assert.equal(decision.perWindow[0].gate, "excluded");
+});
+
+test("capacity gate on: a short window that is not excluded and resets in 5 days still denies insufficient-capacity", () => {
+	const { states, decision } = decideWithWindows([realWindow("claude:7d", 85, 5 * DAY)], { model: "claude-opus-5-5", cfg: GATE_ON });
+	assert.equal(states[0].state, "short");
+	assert.deepEqual([decision.status, decision.reason], ["denied", "insufficient-capacity"]);
+	assert.equal(decision.resetAtMs, NOW + 5 * DAY);
+});
 
 test("rule 2: a tracking project is asked at $10 inclusive spend, never at $9.99", () => {
 	const low = evaluate({ project: project(), goal: ACTIVE_GOAL, spend: 9.99, now: NOW, cfg: CFG });
@@ -321,7 +375,7 @@ test("rule 4: a large raise without progress is denied no-progress-evidence", ()
 	assert.deepEqual(audits[0].reasons, ["change-review"]);
 });
 
-test("rule 4: a stage over the cumulative cap is denied cumulative-cap", () => {
+test("rule 4: a stage over the cumulative cap with progress evidence is staged at the adjusted p50 and queues a cap review", () => {
 	const result = evaluate({
 		project: approvedProject(30),
 		spend: 30,
@@ -332,12 +386,27 @@ test("rule 4: a stage over the cumulative cap is denied cumulative-cap", () => {
 		cfg: CFG,
 	});
 	assert.equal(result.project.status, "approved");
+	const approval = result.project.data.approvals.at(-1);
+	assert.deepEqual([result.project.data.approvals.length, approval.approvedUsd, approval.staged], [2, 65, true]);
+	const [decision] = messages(result.actions, "budget-decision");
+	assert.deepEqual([decision.data.status, decision.data.staged, decision.data.reason], ["approved", true, null]);
+	assert.deepEqual(result.actions.filter((a) => a.type === "audit").flatMap((a) => a.reasons), ["change-review", "cap-review"]);
+});
+
+test("rule 4: a stage over the cumulative cap without progress evidence is denied cumulative-cap", () => {
+	const result = evaluate({
+		project: approvedProject(30),
+		spend: 30,
+		blocks: [changeBlock({ requestId: "chg-cap", baseRevision: 1, p50: 35, p90: 35 })],
+		capacity: capacity(),
+		now: NOW,
+		cfg: CFG,
+	});
+	assert.equal(result.project.status, "approved");
 	assert.equal(result.project.data.approvals.length, 1);
 	const [decision] = messages(result.actions, "budget-decision");
-	assert.equal(decision.data.status, "denied");
-	assert.equal(decision.data.by, "rule");
-	assert.equal(decision.data.reason, "cumulative-cap");
-	assert.equal(decision.data.resetAtMs, null);
+	assert.deepEqual([decision.data.status, decision.data.by, decision.data.reason, decision.data.resetAtMs], ["denied", "rule", "cumulative-cap", null]);
+	assert.deepEqual(result.actions.filter((a) => a.type === "audit").flatMap((a) => a.reasons), ["change-review"]);
 });
 
 test("rule 4: a stage that does not fit capacity is denied with the earliest binding reset", () => {

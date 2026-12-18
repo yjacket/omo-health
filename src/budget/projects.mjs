@@ -99,7 +99,8 @@ function safeCapacity(capacity, reserveUsd, byModel) {
 
 // No human approves anything: an increase may only go to the auditor while every applicable window
 // still has room (no short window, required within that window's free capacity). The binding window's
-// reset time comes from the capacity entry or the treasury reading, whichever carries it.
+// reset time comes from the capacity entry or the treasury reading, whichever carries it. A window capacityCheck does
+// not gate (`gate` off or excluded) never binds; one resetting soon (after-reset) is held to its free share after the reset.
 function capacityAffordability(check, treasury) {
 	const windows = Array.isArray(treasury?.windows) ? treasury.windows : [];
 	const windowOf = (windowId) =>
@@ -107,13 +108,16 @@ function capacityAffordability(check, treasury) {
 	const blocked = [];
 	for (const entry of Array.isArray(check?.perWindow) ? check.perWindow : []) {
 		if (!entry || typeof entry !== "object") continue;
+		if (entry.gate === "off" || entry.gate === "excluded") continue;
+		const afterReset = entry.gate === "after-reset";
 		const running = windowOf(entry.windowId);
 		const state = typeof entry.state === "string" ? entry.state : running?.state ?? null;
 		const required = finite(entry.requiredPercent) ? entry.requiredPercent : null;
-		const free = finite(entry.freePercent) ? entry.freePercent : null;
+		const freeField = afterReset ? entry.afterResetFreePercent : entry.freePercent;
+		const free = finite(freeField) ? freeField : null;
 		// A zero requirement means the window applies to none of the spend (capacityCheck's share 0).
 		const applicable = required === null || required > 0;
-		const short = state === "short" && applicable;
+		const short = !afterReset && state === "short" && applicable;
 		const overFree = required !== null && (free === null || required > free);
 		if (!short && !overFree) continue;
 		const resetsAtMs = finite(entry.resetsAtMs)
@@ -344,28 +348,23 @@ function applyBlock(ctx) {
 		return;
 	}
 
-	actions.push({ type: "audit", reasons: ["change-review"] });
-	if (!Array.isArray(value.progress) || value.progress.length === 0) {
-		denyProject(project, ctx, {
-			requestId: value.requestId,
-			increaseUsd,
-			by: "rule",
-			basis: adjusted.basis,
-			reason: "no-progress-evidence",
-			resetAtMs: null,
-		});
-		return;
-	}
 	// Inclusive p50 from adjust(): the spend so far plus the median of the remaining work.
 	const stageTotalUsd = adjusted.p50Usd;
 	const capUsd = original * (1 + num(cfg?.maxChangePercent, DEFAULT_MAX_CHANGE_PERCENT) / 100);
-	if (stageTotalUsd > capUsd) {
+	const overCap = stageTotalUsd > capUsd;
+	const hasProgress = Array.isArray(value.progress) && value.progress.length > 0;
+	// Past the cumulative cap a change with progress evidence is still staged (heavy verification outgrows it); the
+	// change review then also looks at it as a cap review (the office joins every audit action's reasons into one audit).
+	// Without progress evidence it is denied.
+	actions.push({ type: "audit", reasons: ["change-review"] });
+	if (overCap && hasProgress) actions.push({ type: "audit", reasons: ["cap-review"] });
+	if (!hasProgress) {
 		denyProject(project, ctx, {
 			requestId: value.requestId,
 			increaseUsd,
 			by: "rule",
 			basis: adjusted.basis,
-			reason: "cumulative-cap",
+			reason: overCap ? "cumulative-cap" : "no-progress-evidence",
 			resetAtMs: null,
 		});
 		return;

@@ -148,6 +148,25 @@ function shareFor(state, byModel) {
 	return { share: matching / total, applicable: matching > 0, total };
 }
 
+// The windows a decision may be denied or staged for. budget.capacityGate false: none (the windows are only recorded).
+// On: every window budget.excludeWindows does not name (an id, or a part of its scope: Fable fails over to Opus), and a
+// window resetting within budget.resetGraceHours counts its capacity after the reset, not its current shortage. A config
+// without the key keeps the gate on; DEFAULT_CONFIG turns it off.
+function excluded(state, names) {
+	const list = Array.isArray(names) ? names.filter((name) => typeof name === "string" && name.length > 0).map((name) => name.toLowerCase()) : [];
+	const id = typeof state.windowId === "string" ? state.windowId.toLowerCase() : "";
+	const scope = typeof state.scope === "string" ? state.scope.toLowerCase() : "";
+	return list.some((name) => name === id || (scope.length > 0 && scope.includes(name)));
+}
+
+function gateOf(state, budget) {
+	if (budget.capacityGate === false) return "off";
+	if (excluded(state, budget.excludeWindows)) return "excluded";
+	const graceHours = finite(budget.resetGraceHours) ? budget.resetGraceHours : 24;
+	if (finite(state.hoursLeft) && state.hoursLeft > 0 && state.hoursLeft <= graceHours) return "after-reset";
+	return "on";
+}
+
 export function capacityCheck({ states, reserveUsd, byModel, cfg } = {}) {
 	const budget = cfg ?? {};
 	const reservePercent = reserveOf(cfg);
@@ -166,15 +185,18 @@ export function capacityCheck({ states, reserveUsd, byModel, cfg } = {}) {
 		const high = finite(state.calibrationHigh) ? state.calibrationHigh : null;
 		const requiredPercent = high === null ? null : reserve * share * high;
 		const freePercent = finite(state.freePercent) ? state.freePercent : null;
-		if (requiredPercent !== null) {
+		const gate = gateOf(state, budget);
+		const afterResetFreePercent = gate === "after-reset" ? Math.max(0, usablePercent - (finite(state.committedPercent) ? state.committedPercent : 0)) : null;
+		const gateFree = gate === "after-reset" ? afterResetFreePercent : freePercent;
+		if (requiredPercent !== null && (gate === "on" || gate === "after-reset")) {
 			const withinCycle = requiredPercent <= cycleLimit;
-			const withinFree = freePercent !== null && requiredPercent <= (freeLimitPercent / 100) * freePercent;
+			const withinFree = gateFree !== null && requiredPercent <= (freeLimitPercent / 100) * gateFree;
 			if (!withinCycle || !withinFree) fits = false;
 			if (requiredPercent > ownerLimit) large = true;
-			if (freePercent === null || requiredPercent > freePercent) large = true;
+			if (gateFree === null || requiredPercent > gateFree) large = true;
 		}
-		if (applicable && state.state === "short") large = true;
-		perWindow.push({ windowId: state.windowId, requiredPercent, freePercent, usablePercent });
+		if (gate === "on" && applicable && state.state === "short") large = true;
+		perWindow.push({ windowId: state.windowId, requiredPercent, freePercent, usablePercent, gate, ...(gate === "after-reset" ? { afterResetFreePercent } : {}) });
 	}
 	return { fits, large, perWindow };
 }

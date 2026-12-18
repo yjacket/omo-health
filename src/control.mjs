@@ -56,6 +56,7 @@ export const SWITCHES = Object.freeze([
 	flag("footer.showAll", "하단 상태줄에 모두 표시", "끄면(기본) 서브에이전트 문제와 사람만 고칠 수 있는 문제만 표시합니다."),
 	flag("budget.enabled", "예산 관리", "구독 창의 잔여량과 목표별 예산을 추적해 대시보드와 상태에 보여 줍니다. 끄면 예산 계산과 알림이 모두 꺼집니다."),
 	flag("budget.audit.enabled", "지출 감사", "목표 지출이 기준을 넘으면 강한 모델 감사가 남은 작업의 필요성을 판단합니다. 끄면 감사를 시작하지 않습니다."),
+	flag("budget.capacityGate", "구독 한도로 견적 판정", "견적과 증액을 구독 창의 남은 몫과 비교합니다. 곧 리셋되는 창은 리셋 뒤 몫으로 보고, 제외한 창(기본 Fable)은 보지 않습니다. 꺼도 창 상태는 예산 탭에 보입니다."),
 ].map((s) => Object.freeze(s)));
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
