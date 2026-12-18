@@ -100,6 +100,9 @@ export const KNOWN_EVENTS = {
 		// senpi 2026.12.16-5 (omo 5.1.135), info: a required compaction that an internal state change cancelled runs again
 		// instead of refusing input; records the reason and rerun count (agent-session compaction, senpi#8811).
 		"compaction_rerun_after_invalidation",
+		// senpi 2026.12.18-3 (omo 5.1.151), warn: an extension handler threw while receiving the retry wait
+		// (auto_retry_start/auto_retry_end); records the event type and error (agent-session retry wait, senpi#8894).
+		"retry_wait_extension_emit_failed",
 	]),
 	"fallback.log": new Set([
 		"cooldown_noted",
