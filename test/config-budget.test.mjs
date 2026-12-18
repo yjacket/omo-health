@@ -41,6 +41,9 @@ test("budget defaults match C-config exactly", () => {
 		ownerProjectPercent: 25,
 		burstFactor: 1.25,
 		shortMinBurnHours: 6,
+		capacityGate: false,
+		resetGraceHours: 24,
+		excludeWindows: ["fable"],
 		sessionDayInvestigatePercent: 0,
 		sessionDayPercent: 0,
 		sessionDayInvestigateUsd: 100,
@@ -137,8 +140,9 @@ test("budget paths live under the health home and the usage cache under agentDir
 	assert.equal(resolved.subscriptionUsageFile, path.join(resolved.agentDir, "subscription-usage.json"));
 });
 
-test("both budget switches are declared in SWITCH_KEYS and SWITCHES, in order, with Korean labels", () => {
-	assert.deepEqual(SWITCH_KEYS.slice(-2), ["budget.enabled", "budget.audit.enabled"]);
+test("the budget switches are declared in SWITCH_KEYS and SWITCHES, in order, with Korean labels", () => {
+	assert.deepEqual(SWITCH_KEYS.slice(-3), ["budget.enabled", "budget.audit.enabled", "budget.capacityGate"]);
+	assert.equal(SWITCHES.find((s) => s.key === "budget.capacityGate").type, "boolean");
 	assert.deepEqual(SWITCHES.map((s) => s.key), [...SWITCH_KEYS]);
 	const budget = SWITCHES.find((s) => s.key === "budget.enabled");
 	const audit = SWITCHES.find((s) => s.key === "budget.audit.enabled");

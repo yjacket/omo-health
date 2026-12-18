@@ -7,7 +7,8 @@ import { DEFAULT_CONFIG } from "../src/config.mjs";
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const NOW = Date.UTC(2026, 10, 12, 9, 0, 0);
-const CFG = DEFAULT_CONFIG.budget;
+// The capacity checks below are what budget.capacityGate turns on (off by default).
+const CFG = Object.freeze({ ...DEFAULT_CONFIG.budget, capacityGate: true });
 // DEFAULT_CONFIG.budget: reservePercent 10 + auditReservePercent 2 => 12.
 const RESERVE = 12;
 const CAL = Object.freeze({ calibrated: true, percentPerUsd: 0.3, low: 0.2, high: 0.4 });
@@ -128,7 +129,9 @@ test("capacityCheck: owner level above 25% of usable or above free, and on an ap
 	assert.equal(owner.large, true);
 	assert.equal(owner.fits, false);
 
-	const short = state({ samples: [reading(60, NOW - 6 * HOUR), reading(90, NOW)] });
+	// Resetting in 5 days: a window resetting within budget.resetGraceHours is judged after its reset instead.
+	const farReset = NOW + 120 * HOUR;
+	const short = state({ samples: [reading(60, NOW - 6 * HOUR, farReset), reading(90, NOW, farReset)] });
 	assert.equal(short.state, "short");
 	const byShort = capacityCheck({
 		states: [short],
