@@ -239,6 +239,7 @@ test("senpi 2026.10.x log events (omo 5.1.44-5.1.51) are known by default", () =
 		["info", "todo_first_turn_text_only"],
 		["info", "compaction_rerun_after_invalidation"],
 		["warn", "retry_wait_extension_emit_failed"],
+		["warn", "config_command_shell_unavailable"],
 	]);
 	write("fallback.log", [
 		["info", "refusal_pin_released"],
