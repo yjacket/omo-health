@@ -115,6 +115,12 @@ export const KNOWN_EVENTS = {
 		// senpi 2026.12.23-12 (omo 5.1.190), warn: settling a run that a compaction stopped failed; records the error
 		// (compaction continuation after a planned restart, senpi#9537).
 		"compacted_run_settle_failed",
+		// senpi 2026.12.25 (omo 5.1.193), debug: a scheduled continuation that a stop cancelled failed its admission and
+		// ended as stopped (agent-session continuation, senpi#9630).
+		"stopped_continuation_admission_failed",
+		// senpi 2026.12.25-2 (omo 5.1.193), warn: custom messages an extension added without a turn could not be written
+		// when the run settled; records the error (agent-session settle keeps them across a stop, senpi#9657).
+		"custom_message_write_failed",
 	]),
 	"fallback.log": new Set([
 		"cooldown_noted",

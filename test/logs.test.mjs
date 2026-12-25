@@ -243,6 +243,8 @@ test("senpi 2026.10.x log events (omo 5.1.44-5.1.51) are known by default", () =
 		["warn", "session_held_without_run"],
 		["warn", "resident_strings_restored"],
 		["warn", "compacted_run_settle_failed"],
+		["debug", "stopped_continuation_admission_failed"],
+		["warn", "custom_message_write_failed"],
 	]);
 	write("fallback.log", [
 		["info", "refusal_pin_released"],
