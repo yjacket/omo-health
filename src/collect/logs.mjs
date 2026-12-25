@@ -103,6 +103,18 @@ export const KNOWN_EVENTS = {
 		// senpi 2026.12.18-3 (omo 5.1.151), warn: an extension handler threw while receiving the retry wait
 		// (auto_retry_start/auto_retry_end); records the event type and error (agent-session retry wait, senpi#8894).
 		"retry_wait_extension_emit_failed",
+		// senpi 2026.12.22-6 (omo 5.1.183), warn: on Windows a `!` config command found no usable bundled shell and runs
+		// no command; records the shell failure (config command runner, one Windows shell lookup order, senpi#9395).
+		"config_command_shell_unavailable",
+		// senpi 2026.12.22-10 (omo 5.1.187), warn: session work (prompt start, extension binding, a kept run) held the
+		// idle session longer than the extension handler warn limit without a run; records the hold (IdleHoldWatch, senpi#9477).
+		"session_held_without_run",
+		// senpi 2026.12.23-4 (omo 5.1.188), warn: resident strings of a reopened session were restored from the session
+		// file; records missing/lost counts and the error (session pictures read again, senpi#1631).
+		"resident_strings_restored",
+		// senpi 2026.12.23-12 (omo 5.1.190), warn: settling a run that a compaction stopped failed; records the error
+		// (compaction continuation after a planned restart, senpi#9537).
+		"compacted_run_settle_failed",
 	]),
 	"fallback.log": new Set([
 		"cooldown_noted",
