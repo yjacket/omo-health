@@ -604,7 +604,7 @@ D26은 예산 사무소가 쓴 `budget/snapshot.json`만 읽는 조언용 탐지
 
 - 변경은 새 worktree의 브랜치에서 하고 PR로 올립니다. 기본 브랜치(`main`)에는 직접 push, 강제 push, 브랜치 삭제가 막혀 있습니다.
 - PR은 `test` 체크(`.github/workflows/test.yml`, windows-latest, Node 24, `npm test`)가 통과해야 머지됩니다.
-- 이슈가 열리거나 수정되거나 다시 열릴 때, 이슈 댓글이 달리거나 수정될 때 `.github/workflows/issue-guard.yml`이 omo-inbox의 issue-guard(`issue-guard-reusable.yml`, 검토한 커밋 SHA로 고정, `guard-ref`도 같은 SHA)를 돌립니다. AI 에이전트를 조종하려는 글에 `needs-triage`, 위험이 높으면 `injection-suspect` 라벨을 붙입니다. 글을 숨기거나 지우거나 답하지 않습니다. 규칙은 omo-inbox README의 "Issue guard (CI)"에 있습니다. 판정기를 바꾸면 두 SHA를 omo-inbox의 새 머지 커밋으로 함께 올립니다.
+- 이슈가 열리거나 수정되거나 다시 열릴 때, 이슈 댓글이 달리거나 수정될 때 `.github/workflows/issue-guard.yml`이 omo-inbox의 issue-guard(`issue-guard-reusable.yml`, 검토한 커밋 SHA로 고정, `guard-ref`도 같은 SHA)를 돌립니다. AI 에이전트를 조종하려는 글, 협업자가 아닌 사람의 글, 검사가 실패한 글에 `needs-triage`를 붙이고, 위험이 높으면 `injection-suspect`도 붙입니다. 글을 숨기거나 지우거나 답하지 않습니다. 규칙은 omo-inbox README의 "Issue guard (CI)"에 있습니다. 판정기를 바꾸면 두 SHA를 omo-inbox의 새 머지 커밋으로 함께 올립니다.
 - 로컬에서는 저장소 루트에서 실행합니다.
 
 ```powershell
