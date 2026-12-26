@@ -36,6 +36,14 @@ const REPORT_TEXT_MAX = 2000;
 const REPORT_REDACT_MARGIN = 256;
 /** Hands the operator-input record from a sensor that is being reloaded to its successor in the same host process. */
 const RELOAD_CARRY = Symbol.for("omo-health.sensor.reload-carry");
+/**
+ * The full sensor of this host process: { key, started }. A second load of the same key before that sensor's
+ * session_start is a duplicate in one extension generation and registers nothing. A reload loads the next generation
+ * before it shuts the old one down (senpi _rebuildRuntimeNow: resourceLoader.reload, then session_shutdown), so a
+ * holder that already started, or a release older than this one (a plain string), is a previous generation and the
+ * new sensor takes over (#68).
+ */
+const ACTIVE = Symbol.for("omo-health.sensor.active");
 const MESSAGE_KINDS = new Set(["relay", "self-notice", "wake", "nudge", "revert-notice", "relay-cancel", "scope-check", "test"]);
 /** senpi's cross-extension bus (pi.events) channels the heartbeat mirrors; the sensor only reads them (Contract C6). */
 const WAKE_SOURCE_EVENT = "wake_source_state";
@@ -723,11 +731,11 @@ export default function omoHealthSensor(pi, options = {}) {
 		running = false;
 	}
 
-	if (!options.setupOnly && globalThis[Symbol.for("omo-health.sensor.active")] === (source ?? repoRoot)) {
-		return {};
-	}
+	const generation = { key: source ?? repoRoot, started: false };
 	if (!options.setupOnly) {
-		globalThis[Symbol.for("omo-health.sensor.active")] = source ?? repoRoot;
+		const held = globalThis[ACTIVE];
+		if (held?.key === generation.key && !held.started) return {};
+		globalThis[ACTIVE] = generation;
 	}
 	// Display-only: the session log and the model keep the block the daemon reads (#54).
 	if (!options.setupOnly) pi.registerMarkdownTransformer?.((markdown, context) =>
@@ -740,6 +748,7 @@ export default function omoHealthSensor(pi, options = {}) {
 			start();
 			return;
 		}
+		generation.started = true;
 		touch();
 		const carry = globalThis[RELOAD_CARRY];
 		delete globalThis[RELOAD_CARRY];
@@ -770,8 +779,8 @@ export default function omoHealthSensor(pi, options = {}) {
 		stop();
 		resetChannelState();
 		if (options.setupOnly) return;
-		// A reload loads a fresh sensor into this same process; it must not find this one's marker.
-		if (globalThis[Symbol.for("omo-health.sensor.active")] === (source ?? repoRoot)) delete globalThis[Symbol.for("omo-health.sensor.active")];
+		// The next generation may already hold the marker (#68); only the holder frees it.
+		if (globalThis[ACTIVE] === generation) delete globalThis[ACTIVE];
 		if (event?.reason === "reload" && sessionId) globalThis[RELOAD_CARRY] = { sessionId, lastInputAt, humanInputs: [...humanInputs], heldForPrompt: [...heldForPrompt] };
 		if (sessionId) {
 			try {

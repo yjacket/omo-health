@@ -1341,6 +1341,34 @@ test("a reload frees the generation so the next full sensor registers again", as
 	assert.ok(next.handlers.has("session_start"));
 });
 
+test("a reload that loads the next sensor before shutting the old one down keeps the heartbeat (#68)", async () => {
+	// senpi _rebuildRuntimeNow: resourceLoader.reload runs the new factory, then session_shutdown(reload), then session_start(reload).
+	const s = setup({ daemonTs: (c) => c });
+	const { ctx } = fakeCtx();
+	await s.fp.emit("session_start", ctx, { type: "session_start", reason: "startup" });
+	const next = fakePi();
+	const handle = sensor(next.pi, { healthHome: s.home, repoRoot: s.repo, now: s.now, setInterval: () => ({ unref() {} }), clearInterval: () => {}, spawn: () => ({ unref() {} }), platform: "linux" });
+	assert.ok(next.commands.has("health"), "the next generation registers");
+	await s.fp.emit("session_shutdown", ctx, { type: "session_shutdown", reason: "reload" });
+	const file = path.join(s.home, "sensors", "s-1.json");
+	assert.equal(fs.existsSync(file), false, "the old sensor removed its heartbeat");
+	const duplicate = fakePi();
+	sensor(duplicate.pi, { healthHome: s.home, repoRoot: s.repo });
+	assert.equal(duplicate.handlers.size, 0, "the old shutdown left the new sensor's marker in place");
+	await next.emit("session_start", ctx, { type: "session_start", reason: "reload" });
+	await handle.__test.settle();
+	assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).sessionId, "s-1", "the new sensor writes the heartbeat again");
+	handle.__test.stop();
+});
+
+test("a sensor from an older release (plain string marker) is a previous generation and is taken over (#68)", () => {
+	const repo = tmpDir("omoh-repo-");
+	globalThis[Symbol.for("omo-health.sensor.active")] = repo;
+	const next = fakePi();
+	sensor(next.pi, { healthHome: tmpDir("omoh-sensor-"), repoRoot: repo });
+	assert.ok(next.handlers.has("session_start"));
+});
+
 test("package setup records spawn failure and backs off for that clone sha", async () => {
 	const s = setup();
 	fs.mkdirSync(path.join(s.repo, ".git"), { recursive: true });
