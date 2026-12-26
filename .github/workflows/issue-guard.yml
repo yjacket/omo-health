@@ -1,0 +1,14 @@
+name: issue-guard
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+permissions: {}
+jobs:
+  guard:
+    permissions:
+      issues: write
+    uses: yjacket/omo-inbox/.github/workflows/issue-guard-reusable.yml@abd38d2bf3a774b2e548d8962c4d293c2ed96f3e
+    with:
+      guard-ref: abd38d2bf3a774b2e548d8962c4d293c2ed96f3e
